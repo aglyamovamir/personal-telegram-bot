@@ -132,87 +132,216 @@ def sync_daily_metrics(user_id, date):
         )
 
 
+
 def sync_workout(user_id, workout_id):
     if not export_enabled(user_id):
         return False
-    # Ownership is checked before opening any Google connection.
-    workout_id, workout_type, started_at, finished_at = get_workout(user_id, workout_id)
+
+    # Проверка принадлежности тренировки пользователю
+    workout_id, workout_type, started_at, finished_at = get_workout(
+        user_id, workout_id
+    )
     sets = get_workout_sets(user_id, workout_id, export=True)
 
     if finished_at is None:
         print(f"Workout {workout_id} is not finished")
-        return
-
-    # ---------- Workouts ----------
+        return False
 
     from datetime import datetime
+    from zoneinfo import ZoneInfo
 
     started = datetime.fromisoformat(started_at)
     finished = datetime.fromisoformat(finished_at)
 
-    # Legacy starts are naive, while new completion timestamps include offset.
-    from zoneinfo import ZoneInfo
-    zone = ZoneInfo(get_user(user_id)['timezone'])
+    # Поддержка старых и новых форматов времени
+    zone = ZoneInfo(get_user(user_id)["timezone"])
+
     if started.tzinfo is None:
         started = started.replace(tzinfo=zone)
+
     if finished.tzinfo is None:
         finished = finished.replace(tzinfo=zone)
-    duration_min = round((finished.timestamp() - started.timestamp()) / 60)
+
+    duration_min = round(
+        (finished.timestamp() - started.timestamp()) / 60
+    )
 
     total_sets = len(sets)
-    working_sets = sum(1 for row in sets if row[4] == 0)
+    working_sets = sum(
+        1 for row in sets if row[4] == 0
+    )
     total_volume = sum(
         row[5] * row[6]
         for row in sets
         if row[4] == 0
     )
 
+    # ==========================================
+    # WORKOUTS
+    # ==========================================
+
     workout_row = [
-        workout_id,
-        started_at[:10],
+        int(workout_id),
+        to_sheets_date(started_at),
         workout_type,
         "completed",
-        started_at,
-        duration_min,
-        total_sets,
-        working_sets,
-        total_volume
+        to_sheets_datetime(started_at),
+        int(duration_min),
+        int(total_sets),
+        int(working_sets),
+        float(total_volume)
     ]
 
     workouts_sheet = get_sheet(user_id, "Workouts")
+
+    # Форматирование числовых полей и дат
+    workouts_sheet.batch_format([
+        {
+            "range": "A2:A",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "B2:B",
+            "format": {
+                "numberFormat": {
+                    "type": "DATE",
+                    "pattern": "yyyy-mm-dd"
+                }
+            }
+        },
+        {
+            "range": "E2:E",
+            "format": {
+                "numberFormat": {
+                    "type": "DATE_TIME",
+                    "pattern": "dd.MM.yyyy HH:mm:ss"
+                }
+            }
+        },
+        {
+            "range": "F2:H",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "I2:I",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0.##"
+                }
+            }
+        }
+    ])
 
     all_values = workouts_sheet.get_all_values()
 
     target_row = None
 
-    for row_number, sheet_row in enumerate(all_values[1:], start=2):
-        if sheet_row and str(sheet_row[0]) == str(workout_id):
+    for row_number, sheet_row in enumerate(
+        all_values[1:], start=2
+    ):
+        if sheet_row and str(sheet_row[0]).strip() == str(workout_id):
             target_row = row_number
             break
 
     if target_row is None:
-        workouts_sheet.append_row(workout_row)
+        workouts_sheet.append_row(
+            workout_row,
+            value_input_option="RAW"
+        )
         print(f"Workout added: {workout_id}")
     else:
         workouts_sheet.update(
             f"A{target_row}:I{target_row}",
-            [workout_row]
+            [workout_row],
+            value_input_option="RAW"
         )
         print(f"Workout updated: {workout_id}")
 
-    # ---------- Sets ----------
-
+    # ==========================================
+    # SETS
+    # ==========================================
 
     sets_sheet = get_sheet(user_id, "Sets")
 
-    existing_sets = sets_sheet.get_all_values()
+    # Форматирование числовых полей и дат
+    sets_sheet.batch_format([
+        {
+            "range": "A2:A",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "B2:B",
+            "format": {
+                "numberFormat": {
+                    "type": "DATE",
+                    "pattern": "yyyy-mm-dd"
+                }
+            }
+        },
+        {
+            "range": "F2:H",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "I2:I",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0.##"
+                }
+            }
+        },
+        {
+            "range": "J2:J",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "K2:K",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0.##"
+                }
+            }
+        }
+    ])
 
+    existing_sets = sets_sheet.get_all_values()
     existing_set_keys = set()
 
     for row in existing_sets[1:]:
         if len(row) > 5 and row[5]:
-            existing_set_keys.add(('set_id', str(row[5])))
+            existing_set_keys.add(
+                ("set_id", str(row[5]).strip())
+            )
             continue
+
         if len(row) >= 8 and row[0] and row[3] and row[6]:
             key = (
                 str(row[0]),
@@ -223,7 +352,6 @@ def sync_workout(user_id, workout_id):
 
     rows_to_add = []
 
-    
     for set_row in sets:
         (
             _set_id,
@@ -236,40 +364,51 @@ def sync_workout(user_id, workout_id):
         ) = set_row
 
         volume = weight * reps
+
         legacy_key = (
             str(workout_id),
             str(exercise_id),
             str(float(set_number))
         )
-        key = ('set_id', str(_set_id))
+
+        key = ("set_id", str(_set_id))
 
         canonical_exercise_name = exercise_name
 
         row = [
-            workout_id,
-            started_at[:10],
+            int(workout_id),
+            to_sheets_date(started_at),
             workout_type,
             exercise_id or "",
             canonical_exercise_name,
-            _set_id,
-            set_number,
-            is_warmup,
-            weight,
-            reps,
-            volume
+            int(_set_id),
+            int(set_number),
+            int(is_warmup),
+            float(weight),
+            int(reps),
+            float(volume)
         ]
 
-        if key not in existing_set_keys and legacy_key not in existing_set_keys:
+        if (
+            key not in existing_set_keys
+            and legacy_key not in existing_set_keys
+        ):
             rows_to_add.append(row)
             existing_set_keys.add(key)
 
     if rows_to_add:
-        sets_sheet.append_rows(rows_to_add)
+        sets_sheet.append_rows(
+            rows_to_add,
+            value_input_option="RAW"
+        )
 
     print(
         f"Sets synced for workout {workout_id}: "
         f"{len(rows_to_add)} new sets"
     )
+
+    return True
+
 
 def export_enabled(user_id):
     configured = os.getenv('GOOGLE_SHEETS_OWNER_TELEGRAM_ID', '')
@@ -298,3 +437,22 @@ def safe_sync_workout(user_id, workout_id):
     except Exception:
         logging.getLogger(__name__).warning('Workout export failed; SQLite data is saved (internal user %s)', user_id)
         return False
+
+from datetime import datetime
+
+def to_sheets_datetime(iso_datetime):
+    dt = datetime.fromisoformat(iso_datetime)
+
+    # Сохраняем местное время тренировки, не переводя в UTC
+    dt = dt.replace(tzinfo=None)
+
+    sheets_epoch = datetime(1899, 12, 30)
+
+    return (dt - sheets_epoch).total_seconds() / 86400
+
+from datetime import datetime
+
+def to_sheets_date(iso_datetime):
+    dt = datetime.fromisoformat(iso_datetime[:10])
+    epoch = datetime(1899, 12, 30)
+    return (dt - epoch).days
