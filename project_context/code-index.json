@@ -209,10 +209,12 @@
     },
     {
       "path": "database/migrations_v5.py",
-      "lines": 111,
-      "sha256": "831d98c7ff0faa32369daa0359647fa74703fe21ecb99216000e442e00f2befb",
+      "lines": 167,
+      "sha256": "5665b334c5c8cb842e4c23dbfffe05ad5b9f3d901b43f65d08b13d91ca8e7cd5",
       "symbols": [
+        "legacy_fingerprints",
         "migrate_v5",
+        "prepare_for_deployment",
         "main"
       ]
     },
@@ -559,9 +561,10 @@
     },
     {
       "path": "main.py",
-      "lines": 59,
-      "sha256": "e1eef202e7c2dc50e676976f033b81d1367a01cba2c2fd60f1330c25c3366c90",
+      "lines": 82,
+      "sha256": "3fcbcd7f333cab3e3ce8b611ecf2bbdbd957ff05f48635f0174eea36c508d263",
       "symbols": [
+        "prepare_release_database",
         "main"
       ]
     },
@@ -726,10 +729,11 @@
     },
     {
       "path": "tests/test_personal_metrics.py",
-      "lines": 143,
-      "sha256": "644ca778435080fb93f81210e7217efac3238ef89c3a33f90f075fbc47dca111",
+      "lines": 260,
+      "sha256": "6ec5080f46085ac8d2411174c3a17fb47d5ffb9e48a114109fb20041b2533f2f",
       "symbols": [
-        "PersonalMetricsTests"
+        "PersonalMetricsTests",
+        "ReleasePreparationTests"
       ]
     },
     {

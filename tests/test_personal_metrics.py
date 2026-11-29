@@ -1,9 +1,12 @@
 """Проверки новой модели только на временных базах: рабочая БД не открывается."""
 import json
+import os
+import sqlite3
+from pathlib import Path
 from unittest.mock import patch
 
 from database import db, metrics
-from database.migrations_v5 import migrate_v5
+from database.migrations_v5 import migrate_v5, prepare_for_deployment, legacy_fingerprints
 from test_database import TemporaryDatabaseTestCase
 
 
@@ -141,3 +144,117 @@ class PersonalMetricsTests(TemporaryDatabaseTestCase):
                 migrate_v5(self.db_path)
         self.assertEqual(db.get_daily_metrics(self.user_id,'2026-11-01'),before)
         self.assertFalse(metrics.available())
+
+
+class ReleasePreparationTests(TemporaryDatabaseTestCase):
+    """Репетиция релиза на временных файлах, без Amvera и Telegram."""
+
+    def setUp(self):
+        super().setUp()
+        db.save_morning_metrics(self.user_id, '2026-11-01', '23:30', '07:30', 450, 85)
+
+    def fingerprint(self):
+        with db._connection() as c:
+            return legacy_fingerprints(c)
+
+    def assert_original_v4(self):
+        db.init_db()
+        self.assertFalse(metrics.available())
+        self.assertEqual(db.get_daily_metrics(self.user_id, '2026-11-01')[4], 85)
+
+    def test_release_preserves_history_and_backup_and_restart_does_not_repeat(self):
+        workout = db.create_workout(self.user_id, 'A')
+        db.save_set(self.user_id, workout, 'Bench press', 1, 60, 10)
+        before = self.fingerprint()
+        self.assertTrue(prepare_for_deployment(self.db_path))
+        db.init_db(required_version=5)
+        with db._connection() as c:
+            self.assertEqual(legacy_fingerprints(c, before), before)
+        backups = list(self.db_path.parent.glob('*.backup'))
+        self.assertEqual(len(backups), 1)
+        connection = sqlite3.connect(backups[0])
+        try:
+            self.assertEqual(legacy_fingerprints(connection, before), before)
+            self.assertEqual(connection.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0], 4)
+        finally:
+            connection.close()
+        with patch('database.migrations_v5.tempfile.TemporaryDirectory', side_effect=AssertionError('repeat')):
+            self.assertFalse(prepare_for_deployment(self.db_path))
+        self.assertEqual(list(self.db_path.parent.glob('*.backup')), backups)
+        self.assertFalse(list(self.db_path.parent.glob('.prepare-v5-*')))
+
+    def test_failed_rehearsal_leaves_original_untouched(self):
+        with patch('database.migrations_v5.migrate_v5', side_effect=ValueError('trial failed')):
+            with self.assertRaises(ValueError):
+                prepare_for_deployment(self.db_path)
+        self.assert_original_v4()
+        self.assertFalse(list(self.db_path.parent.glob('*.backup')))
+        self.assertFalse(list(self.db_path.parent.glob('.prepare-v5-*')))
+
+    def test_concurrent_change_aborts_release_and_keeps_new_answer(self):
+        def migrate_trial(path):
+            result = migrate_v5(path)
+            db.save_morning_metrics(self.user_id, '2026-11-01', '23:30', '07:30', 450, 99)
+            return result
+        with patch('database.migrations_v5.migrate_v5', side_effect=migrate_trial):
+            with self.assertRaisesRegex(ValueError, 'менялась'):
+                prepare_for_deployment(self.db_path)
+        self.assertFalse(metrics.available())
+        self.assertEqual(db.get_daily_metrics(self.user_id, '2026-11-01')[4], 99)
+        self.assertFalse(list(self.db_path.parent.glob('*.backup')))
+
+    def test_failed_persistent_backup_prevents_changes(self):
+        connect = sqlite3.connect
+        def deny_backup(path, *args, **kwargs):
+            p = Path(str(path))
+            if p.suffix == '.backup' and p.parent == self.db_path.parent:
+                raise OSError('Disk full')
+            return connect(path, *args, **kwargs)
+        with patch('database.migrations_v5.sqlite3.connect', side_effect=deny_backup):
+            with self.assertRaises(OSError):
+                prepare_for_deployment(self.db_path)
+        self.assert_original_v4()
+
+    def test_unintended_history_change_rolls_back_actual_migration(self):
+        def changed_seed(connection, user_id):
+            metrics.seed(connection, user_id)
+            filename = connection.execute('PRAGMA database_list').fetchone()[2]
+            if Path(filename).resolve() == self.db_path.resolve():
+                connection.execute('UPDATE daily_metrics SET sleep_score=1')
+        with patch('database.migrations_v5.seed', side_effect=changed_seed):
+            with self.assertRaisesRegex(ValueError, 'Прежние записи'):
+                prepare_for_deployment(self.db_path)
+        self.assert_original_v4()
+        self.assertEqual(len(list(self.db_path.parent.glob('*.backup'))), 1)
+
+    def test_already_migrated_database_still_checks_owner(self):
+        prepare_for_deployment(self.db_path)
+        with db._connection(True) as c:
+            c.execute('UPDATE schema_migrations SET owner_telegram_id=222 WHERE version=5')
+        with self.assertRaises(ValueError):
+            prepare_for_deployment(self.db_path)
+
+    def test_older_schema_requires_separate_review(self):
+        with db._connection(True) as c:
+            c.execute('DELETE FROM schema_migrations WHERE version=4')
+        with self.assertRaises(ValueError):
+            prepare_for_deployment(self.db_path)
+        self.assertFalse(metrics.available())
+        self.assertFalse(list(self.db_path.parent.glob('*.backup')))
+
+    def test_release_entry_rejects_implicit_relative_and_changed_paths(self):
+        from main import prepare_release_database
+        wrong = self.db_path.parent / 'other.sqlite3'
+        for selected in ['', 'database/database.db', str(wrong)]:
+            with self.subTest(path=selected), patch.dict(os.environ, {'DB_PATH': selected}):
+                with self.assertRaises(RuntimeError):
+                    prepare_release_database()
+        self.assertFalse(wrong.exists())
+        self.assert_original_v4()
+
+    def test_explicit_release_entry_prepares_only_selected_database(self):
+        from main import prepare_release_database
+        with patch.dict(os.environ, {'DB_PATH': str(self.db_path)}):
+            prepare_release_database()
+        db.init_db(required_version=5)
+        self.assertEqual(db.get_daily_metrics(self.user_id, '2026-11-01')[4], 85)
