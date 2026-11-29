@@ -1,4 +1,8 @@
+# Диалоги утренних / вечерних метрик, смены времени и редактирования дневника.
+# FSM хранит временный ввод; законченный ответ записывается в SQLite до экспорта.
 from datetime import datetime
+import asyncio
+from uuid import uuid4
 
 from aiogram import Router
 from aiogram.filters import Command
@@ -17,8 +21,6 @@ from database.db import (
 
 from google_sheets import safe_sync_daily_metrics
 from states.daily import (
-    DailyMorningState,
-    DailyEveningState,
     DailyScheduleState,
     DailyEditState,
 )
@@ -26,308 +28,396 @@ from scheduler import reschedule_notifications
 
 router = Router()
 
+
+def parse_clock_time(value):
+    # Время на часах: 24:00 уже недопустимо.
+    hour, minute = map(int, value.split(":"))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError
+    return hour, minute
+
+
+def parse_duration_minutes(value):
+    # Длительность может быть больше суток; храним её целым числом минут.
+    hour, minute = map(int, value.split(":"))
+    if hour < 0 or not 0 <= minute <= 59:
+        raise ValueError
+    return hour * 60 + minute
+
+
 def configure_scheduler(bot):
     global _scheduler_bot
     _scheduler_bot = bot
 
 _scheduler_bot = None
 
-@router.message(Command("morning"))
+
+# Один цикл обслуживает и готовые, и собственные вопросы.
+from html import escape
+from aiogram import F
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from database import metrics
+from database.db import get_active_workout
+from states.daily import DailySurveyState, MetricSettingsState
+import chat
+
+
+def controls(rows):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=label, callback_data=data) for label, data in row]
+        for row in rows
+    ])
+
+
+def day_label(day):
+    return datetime.fromisoformat(day).strftime('%d.%m.%Y')
+
+
+async def survey_summary(message, state, user_id, day, period):
+    saved = metrics.run(user_id, day, period)
+    values = metrics.answers(user_id, day, period)
+    icon = '☀️' if period == 'morning' else '🌙'
+    lines = [f'<b>{icon} {metrics.PERIODS[period]} · {day_label(day)}</b>']
+    for item in saved['questions']:
+        q = metrics.question(user_id, item['id'])
+        if q['id'] in values:
+            lines.append(escape(q['name']) + ': ' + escape(metrics.format_value(q, values[q['id']])))
+    buttons = [[('Исправить', f'mt:edit:{period}:{day}')]]
+    if any(q['id'] not in values for q in metrics.questions(user_id, period)):
+        buttons.append([('Заполнить новые вопросы', f'mt:extra:{period}:{day}')])
+    if get_active_workout(user_id):
+        buttons.append([('Продолжить тренировку', 'resumetraining')])
+    metrics.complete(user_id, day, period)
+    chat.activate(user_id)
+    # Сначала доставляем итог. При ошибке доставки переписка остаётся.
+    await chat.send_card(message, user_id, f'daily:{day}:{period}', '\n'.join(lines), controls(buttons))
+    if (await state.get_data()).get('metric_edit'):
+        await chat.hide_card(message.bot,user_id,'daily-editor')
+    await state.clear()
+    await chat.cleanup(message.bot, user_id, f'daily:{saved["id"]}')
+    await asyncio.to_thread(safe_sync_daily_metrics,user_id,day)
+
+
+async def ask_next(message, state, user_id):
+    data = await state.get_data()
+    saved = metrics.run(user_id, data['metric_date'], data['metric_period'])
+    values = metrics.answers(user_id, saved['date'], saved['period'])
+    editing = data.get('metric_edit')
+    q = next((q for q in saved['questions'] if q['id'] == editing), None) if editing else next(
+        (q for q in saved['questions'] if q['id'] not in values), None)
+    if q is None:
+        await survey_summary(message, state, user_id, saved['date'], saved['period'])
+        return
+    token = uuid4().hex[:8]
+    await state.update_data(metric_question=q['id'], metric_run=saved['id'], metric_token=token)
+    await state.set_state(DailySurveyState.answer)
+    scope = f'daily:{saved["id"]}'
+    chat.track(message, user_id, scope)
+    prefix = f'mt:answer:{saved["id"]}:{q["id"]}:{token}:'
+    rows = []
+    hint = ''
+    if q['kind'] == 'scale':
+        low, high = int(q['minimum']), int(q['maximum'])
+        if high - low < 10:
+            choices = [(str(n), prefix + str(n)) for n in range(low, high + 1)]
+            rows = [choices[i:i+5] for i in range(0, len(choices), 5)]
+        hint = f'\nОт {low} до {high}.'
+    elif q['kind'] == 'boolean':
+        rows = [[('Да', prefix + '1'), ('Нет', prefix + '0')]]
+    elif not q['builtin']:
+        hint = '\n' + {'number': 'Введи число, например 67,5.',
+                      'time': 'Время: ЧЧ:ММ, например 07:30.',
+                      'duration': 'Длительность: ЧЧ:ММ, например 1:30.',
+                      'text': 'Введи ответ текстом.'}.get(q['kind'], '')
+    if not q['required']:
+        rows.append([('Нет данных', prefix + 'skip')])
+    await message.answer(escape(q['prompt'] + hint), parse_mode='HTML', reply_markup=controls(rows) if rows else None)
+
+
+async def start_survey(message, state, user_id, period, day=None, *, extend=False):
+    metrics.ensure(user_id)
+    today = user_today(user_id)
+    older = metrics.unfinished(user_id, period)
+    if day is None and older and older != today:
+        chat.activate(user_id)
+        await message.answer(f'Остался незавершённый опрос за {day_label(older)}. Что заполним?',
+            reply_markup=controls([[('Продолжить прежний', f'mt:resume:{period}:{older}')],
+                                   [('Начать сегодняшний', f'mt:resume:{period}:{today}')]]))
+        return
+    day = day or today
+    saved = metrics.run(user_id, day, period, extend=extend, refresh=True)
+    if not saved['questions']:
+        chat.activate(user_id)
+        await message.answer('В этом опросе пока нет вопросов. Добавим?',
+            reply_markup=controls([[('Добавить вопрос', f'mx:add:{period}')]]))
+        return
+    await state.clear()
+    await state.update_data(metric_date=day, metric_period=period)
+    if saved['completed'] and not extend:
+        await survey_summary(message, state, user_id, day, period)
+        return
+    chat.track(message, user_id, f'daily:{saved["id"]}')
+    await ask_next(message, state, user_id)
+
+
+@router.message(Command('morning'))
 async def morning_start(message: Message, state: FSMContext, user_id: int):
-    await state.update_data(metric_date=user_today(user_id))
-    await state.set_state(DailyMorningState.sleep_start)
-
-    await message.answer(
-        "🌅 Доброе утро!\n\n"
-        "Во сколько ты уснул?\n"
-        "Например: 23:40"
-    )
+    await start_survey(message, state, user_id, 'morning')
 
 
-@router.message(DailyMorningState.sleep_start)
-async def morning_sleep_start(message: Message, state: FSMContext):
-    value = (message.text or "").strip()
-
-    try:
-        hour, minute = map(int, value.split(":"))
-
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError
-
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Не понял время.\n"
-            "Введи в формате ЧЧ:ММ, например: 23:40"
-        )
-        return
-
-    await state.update_data(sleep_start=value)
-    await state.set_state(DailyMorningState.wake_time)
-
-    await message.answer(
-        "Во сколько ты проснулся?\n"
-        "Например: 08:10"
-    )
-
-
-@router.message(DailyMorningState.wake_time)
-async def morning_wake_time(message: Message, state: FSMContext):
-    value = (message.text or "").strip()
-
-    try:
-        hour, minute = map(int, value.split(":"))
-
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError
-
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Не понял время.\n"
-            "Введи в формате ЧЧ:ММ, например: 08:10"
-        )
-        return
-
-    await state.update_data(wake_time=value)
-    await state.set_state(DailyMorningState.sleep_duration)
-
-    await message.answer(
-        "Сколько сна показали часы?\n"
-        "Введи в формате ЧЧ:ММ, например: 7:42"
-    )
-
-
-@router.message(DailyMorningState.sleep_duration)
-async def morning_sleep_duration(message: Message, state: FSMContext):
-    value = (message.text or "").strip()
-
-    try:
-        hour, minute = map(int, value.split(":"))
-
-        if hour < 0 or minute < 0 or minute > 59:
-            raise ValueError
-
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Не понял продолжительность сна.\n"
-            "Введи в формате ЧЧ:ММ, например: 7:42"
-        )
-        return
-
-    sleep_duration_minutes = hour * 60 + minute
-
-    await state.update_data(
-        sleep_duration_minutes=sleep_duration_minutes
-    )
-
-    await state.set_state(DailyMorningState.sleep_score)
-
-    await message.answer(
-        "Какой показатель сна показали часы?\n"
-        "Введи число от 0 до 100."
-    )
-
-
-@router.message(DailyMorningState.sleep_score)
-async def morning_sleep_score(message: Message, state: FSMContext, user_id: int):
-    try:
-        score = int((message.text or "").strip())
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Введи целое число от 0 до 100."
-        )
-        return
-
-    if not 0 <= score <= 100:
-        await message.answer(
-            "Показатель должен быть от 0 до 100."
-        )
-        return
-
-    data = await state.get_data()
-
-    save_morning_metrics(
-        user_id=user_id,
-        date=data["metric_date"],
-        sleep_start=data["sleep_start"],
-        wake_time=data["wake_time"],
-        sleep_duration_minutes=data["sleep_duration_minutes"],
-        sleep_score=score
-    )
-
-    safe_sync_daily_metrics(user_id, data["metric_date"])
-
-    hours = data["sleep_duration_minutes"] // 60
-    minutes = data["sleep_duration_minutes"] % 60
-
-    await message.answer(
-        "✅ Утренние данные сохранены!\n\n"
-        f"Заснул: {data['sleep_start']}\n"
-        f"Проснулся: {data['wake_time']}\n"
-        f"Сон по часам: {hours} ч {minutes} мин\n"
-        f"Показатель сна: {score}/100"
-    )
-
-    await state.clear()
-
-@router.message(Command("evening"))
+@router.message(Command('evening'))
 async def evening_start(message: Message, state: FSMContext, user_id: int):
-    await state.update_data(metric_date=user_today(user_id))
-    await state.set_state(DailyEveningState.productivity)
-
-    await message.answer(
-        "🌙 Итоги дня\n\n"
-        "Как оцениваешь свою продуктивность сегодня?\n"
-        "Введи число от 1 до 10."
-    )
+    await start_survey(message, state, user_id, 'evening')
 
 
-@router.message(DailyEveningState.productivity)
-async def evening_productivity(message: Message, state: FSMContext):
-    try:
-        value = int((message.text or "").strip())
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Введи целое число от 1 до 10."
-        )
-        return
-
-    if not 1 <= value <= 10:
-        await message.answer(
-            "Продуктивность должна быть от 1 до 10."
-        )
-        return
-
-    await state.update_data(productivity=value)
-    await state.set_state(DailyEveningState.stress)
-
-    await message.answer(
-        "Какой уровень стресса сегодня?\n"
-        "1 — минимальный, 10 — максимальный.\n\n"
-        "Введи число от 1 до 10."
-    )
-
-
-@router.message(DailyEveningState.stress)
-async def evening_stress(message: Message, state: FSMContext):
-    try:
-        value = int((message.text or "").strip())
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Введи целое число от 1 до 10."
-        )
-        return
-
-    if not 1 <= value <= 10:
-        await message.answer(
-            "Стресс должен быть от 1 до 10."
-        )
-        return
-
-    await state.update_data(stress=value)
-    await state.set_state(DailyEveningState.mood)
-
-    await message.answer(
-        "Как оцениваешь своё настроение сегодня?\n"
-        "Введи число от 1 до 10."
-    )
-
-
-@router.message(DailyEveningState.mood)
-async def evening_mood(message: Message, state: FSMContext):
-    try:
-        value = int((message.text or "").strip())
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Введи целое число от 1 до 10."
-        )
-        return
-
-    if not 1 <= value <= 10:
-        await message.answer(
-            "Настроение должно быть от 1 до 10."
-        )
-        return
-
-    await state.update_data(mood=value)
-    await state.set_state(DailyEveningState.steps)
-
-    await message.answer(
-        "Сколько шагов сегодня?\n"
-        "Введи количество шагов, например: 9240"
-    )
-
-
-@router.message(DailyEveningState.steps)
-async def evening_steps(message: Message, state: FSMContext):
-    try:
-        value = int((message.text or "").strip())
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Введи целое число, например: 9240"
-        )
-        return
-
-    if value < 0:
-        await message.answer(
-            "Количество шагов не может быть отрицательным."
-        )
-        return
-
-    await state.update_data(steps=value)
-    await state.set_state(DailyEveningState.screen_time)
-
-    await message.answer(
-        "Какое экранное время сегодня?\n"
-        "Введи в формате ЧЧ:ММ, например: 5:12"
-    )
-
-
-@router.message(DailyEveningState.screen_time)
-async def evening_screen_time(message: Message, state: FSMContext, user_id: int):
-    value = (message.text or "").strip()
-
-    try:
-        hour, minute = map(int, value.split(":"))
-
-        if hour < 0 or minute < 0 or minute > 59:
-            raise ValueError
-
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Не понял экранное время.\n"
-            "Введи в формате ЧЧ:ММ, например: 5:12"
-        )
-        return
-
-    screen_time_minutes = hour * 60 + minute
-
+async def accept_answer(message, state, user_id, text, *, missing=False):
     data = await state.get_data()
+    metrics.save_answer(user_id, data['metric_date'], data['metric_period'],
+                        data['metric_question'], text, missing=missing)
+    if data.get('metric_edit'):
+        await survey_summary(message, state, user_id, data['metric_date'], data['metric_period'])
+    else:
+        await ask_next(message, state, user_id)
 
-    save_evening_metrics(
-        user_id=user_id,
-        date=data["metric_date"],
-        productivity=data["productivity"],
-        stress=data["stress"],
-        mood=data["mood"],
-        steps=data["steps"],
-        screen_time_minutes=screen_time_minutes
-    )
 
-    safe_sync_daily_metrics(user_id, data["metric_date"])
+@router.message(DailySurveyState.answer, F.text, ~F.text.startswith('/'),
+                ~F.text.in_({'🌅 Утро','🌙 Вечер','🏋️ Тренировка','📊 Аналитика','Мои программы','🗂 Мои программы'}))
+async def survey_answer(message: Message, state: FSMContext, user_id: int):
+    data = await state.get_data()
+    chat.track(message, user_id, f'daily:{data["metric_run"]}')
+    try:
+        await accept_answer(message, state, user_id, message.text)
+    except ValueError as error:
+        await message.answer(str(error))
 
-    hours = screen_time_minutes // 60
-    minutes = screen_time_minutes % 60
 
-    await message.answer(
-        "✅ Вечерние данные сохранены!\n\n"
-        f"Продуктивность: {data['productivity']}/10\n"
-        f"Стресс: {data['stress']}/10\n"
-        f"Настроение: {data['mood']}/10\n"
-        f"Шаги: {data['steps']}\n"
-        f"Экранное время: {hours} ч {minutes} мин"
-    )
+@router.callback_query(F.data.startswith('mt:'))
+async def survey_callback(callback: CallbackQuery, state: FSMContext, user_id: int):
+    parts = callback.data.split(':')
+    action = parts[1]
+    try:
+        if action == 'answer':
+            data = await state.get_data()
+            if (len(parts) != 6 or await state.get_state() != DailySurveyState.answer.state
+                    or str(data.get('metric_run')) != parts[2] or str(data.get('metric_question')) != parts[3]
+                    or data.get('metric_token') != parts[4]):
+                await callback.answer('Этот вопрос уже пройден. Открой опрос заново.', show_alert=True)
+                return
+            await callback.answer()
+            chat.activate(user_id, f'daily:{data["metric_run"]}')
+            await accept_answer(callback.message, state, user_id, parts[5], missing=parts[5] == 'skip')
+            return
+        await callback.answer()
+        period, day = parts[2], parts[3]
+        if action in ('resume','extra'):
+            await start_survey(callback.message, state, user_id, period, day, extend=action == 'extra')
+        elif action == 'edit':
+            saved = metrics.run(user_id, day, period)
+            buttons = [[(metrics.question(user_id, q['id'])['name'], f'mt:question:{period}:{day}:{q["id"]}')]
+                       for q in saved['questions']]
+            chat.activate(user_id)
+            await chat.send_card(callback.message, user_id, 'daily-editor',
+                                 'Какой показатель исправить?', controls(buttons))
+        elif action == 'question':
+            saved = metrics.run(user_id, day, period)
+            qid = int(parts[4])
+            if qid not in {q['id'] for q in saved['questions']}:
+                raise ValueError('Вопрос недоступен в этом опросе.')
+            await state.clear()
+            await state.update_data(metric_date=day, metric_period=period, metric_edit=qid)
+            await ask_next(callback.message, state, user_id)
+    except (ValueError, KeyError, IndexError) as error:
+        await callback.message.answer(str(error) if isinstance(error, ValueError) else 'Открой опрос заново.')
 
+
+@router.message(Command('metrics'))
+async def metrics_menu(message: Message, state: FSMContext, user_id: int):
+    chat.activate(user_id)
     await state.clear()
+    metrics.ensure(user_id)
+    await chat.send_card(message, user_id, 'metric-settings',
+        '<b>Мои показатели</b>\nВыбери опрос. В нём можно добавить вопросы, убрать лишние и изменить порядок.',
+        controls([[('☀️ Утро','mx:list:morning'),('🌙 Вечер','mx:list:evening')]]))
+
+
+async def settings_list(message, user_id, period):
+    rows = [[(f'{i}. {q["name"]}', f'mx:item:{period}:{q["id"]}')]
+            for i, q in enumerate(metrics.questions(user_id, period), 1)]
+    rows += [[('Добавить вопрос', f'mx:add:{period}')],
+             [('Утро / вечер', 'mx:menu')]]
+    await chat.send_card(message, user_id, 'metric-settings',
+        f'<b>{metrics.PERIODS[period]} — мои вопросы</b>\nНажми вопрос, чтобы изменить порядок или убрать его.',
+        controls(rows))
+
+
+async def settings_item(message, user_id, period, qid):
+    q = metrics.question(user_id, qid)
+    text = f'<b>{escape(q["name"])}</b>\n{escape(q["prompt"])}\nТип: {metrics.KINDS[q["kind"]]}'
+    if q['unit']:
+        text += '\nЕдиница: ' + escape(q['unit'])
+    if q['kind'] == 'scale':
+        text += f'\nШкала: {int(q["minimum"])}–{int(q["maximum"])}'
+    rows = [[('↑ Выше', f'mx:up:{period}:{qid}'), ('↓ Ниже', f'mx:down:{period}:{qid}')],
+            [('Убрать из опроса', f'mx:remove:{period}:{qid}')]]
+    if not q['builtin']:
+        rows += [[('Название', f'mx:edit:{period}:{qid}:name'), ('Текст вопроса', f'mx:edit:{period}:{qid}:prompt')],
+                 [('Тип', f'mx:edit:{period}:{qid}:kind'), ('Единица', f'mx:edit:{period}:{qid}:unit')]]
+        if q['kind'] == 'scale':
+            rows.append([('Границы шкалы', f'mx:edit:{period}:{qid}:bounds')])
+    else:
+        text += '\nГотовый вопрос: формулировка и формат закреплены.'
+    rows.append([('К списку', f'mx:list:{period}')])
+    await chat.send_card(message, user_id, 'metric-settings', text, controls(rows))
+
+
+def type_buttons(period, prefix='mx:kind'):
+    return [[(label, f'{prefix}:{period}:{kind}')] for kind, label in metrics.KINDS.items() if kind != 'nutrition']
+
+
+async def finish_creation(message, state, user_id, draft):
+    qid = metrics.create_question(user_id, draft['name'], draft['prompt'], draft['kind'],
+                                 draft.get('unit',''), draft.get('minimum'), draft.get('maximum'))
+    metrics.configure(user_id, draft['period'], qid, 'add')
+    await state.clear()
+    await settings_item(message, user_id, draft['period'], qid)
+
+
+@router.callback_query(F.data.startswith('mx:'))
+async def settings_callback(callback: CallbackQuery, state: FSMContext, user_id: int):
+    await callback.answer()
+    chat.activate(user_id)
+    parts = callback.data.split(':')
+    action = parts[1]
+    try:
+        if action == 'menu':
+            await metrics_menu(callback.message, state, user_id)
+            return
+        period = parts[2]
+        if period not in metrics.PERIODS:
+            raise ValueError('Неизвестный опрос.')
+        if action == 'list':
+            await settings_list(callback.message, user_id, period)
+        elif action == 'item':
+            await settings_item(callback.message, user_id, period, int(parts[3]))
+        elif action in ('up','down','remove','use'):
+            qid = int(parts[3])
+            metrics.configure(user_id, period, qid, 'add' if action == 'use' else action)
+            await settings_list(callback.message, user_id, period)
+        elif action == 'add':
+            await chat.send_card(callback.message, user_id, 'metric-settings', 'Откуда добавить вопрос?',
+                controls([[('Готовые вопросы', f'mx:catalog:{period}:ready:0')],
+                          [('Мои вопросы', f'mx:catalog:{period}:mine:0')],
+                          [('Создать свой', f'mx:new:{period}')], [('Назад', f'mx:list:{period}')]]))
+        elif action == 'catalog':
+            used = {q['id'] for q in metrics.questions(user_id, period)}
+            choices = [q for q in metrics.questions(user_id) if bool(q['builtin']) == (parts[3] == 'ready') and q['id'] not in used]
+            page = max(0, int(parts[4]))
+            rows = [[(q['name'], f'mx:use:{period}:{q["id"]}')] for q in choices[page*8:page*8+8]]
+            nav = []
+            if page:
+                nav.append(('←', f'mx:catalog:{period}:{parts[3]}:{page-1}'))
+            if len(choices) > (page+1)*8:
+                nav.append(('→', f'mx:catalog:{period}:{parts[3]}:{page+1}'))
+            if nav:
+                rows.append(nav)
+            rows.append([('Назад', f'mx:add:{period}')])
+            await chat.send_card(callback.message, user_id, 'metric-settings',
+                                 'Выбери вопрос.' if choices else 'Доступных вопросов пока нет.', controls(rows))
+        elif action == 'new':
+            await state.set_state(MetricSettingsState.value)
+            await state.set_data({'metric_draft': {'period': period}, 'metric_field': 'name'})
+            await callback.message.answer('Короткое название показателя? Например: Энергия.')
+        elif action == 'kind':
+            data = await state.get_data()
+            draft = data.get('metric_draft')
+            if not draft or draft['period'] != period or data.get('metric_field') != 'kind':
+                raise ValueError('Создай вопрос заново.')
+            kind = parts[3]
+            if kind not in metrics.KINDS or kind == 'nutrition':
+                raise ValueError('Неизвестный тип.')
+            draft['kind'] = kind
+            if kind in ('number','scale'):
+                field = 'bounds' if kind == 'scale' else 'unit'
+                await state.update_data(metric_draft=draft, metric_field=field)
+                text = ('Введи границы шкалы двумя целыми числами, например: 1 5.'
+                        if field == 'bounds' else 'Единица измерения? Например: кг. Или отправь «-», если она не нужна.')
+                await callback.message.answer(text)
+            else:
+                await finish_creation(callback.message, state, user_id, draft)
+        elif action == 'edit':
+            qid, field = int(parts[3]), parts[4]
+            metrics.question(user_id, qid)
+            await state.set_state(MetricSettingsState.value)
+            await state.set_data({'metric_edit_setting': {'period': period,'qid': qid,'field': field}})
+            if field == 'kind':
+                await callback.message.answer('Выбери тип. После первых ответов формат менять нельзя.',
+                    reply_markup=controls(type_buttons(period, prefix='mx:setkind')))
+            else:
+                hint = {'name':'Новое название?', 'prompt':'Новая формулировка вопроса?',
+                        'unit':'Единица? Отправь «-», чтобы оставить без единицы.',
+                        'bounds':'Две целые границы шкалы, например: 1 5.'}[field]
+                await callback.message.answer(hint)
+        elif action == 'setkind':
+            data = await state.get_data()
+            editing = data.get('metric_edit_setting')
+            if not editing or editing['period'] != period or editing['field'] != 'kind':
+                raise ValueError('Открой настройку типа заново.')
+            metrics.edit_question(user_id, editing['qid'], 'kind', parts[3])
+            await state.clear()
+            await settings_item(callback.message, user_id, period, editing['qid'])
+    except (ValueError, KeyError, IndexError) as error:
+        await callback.message.answer(str(error) if isinstance(error, ValueError) else 'Открой «Мои показатели» заново.')
+
+
+@router.message(MetricSettingsState.value, F.text, ~F.text.startswith('/'))
+async def settings_value(message: Message, state: FSMContext, user_id: int):
+    data = await state.get_data()
+    text = message.text.strip()
+    try:
+        editing = data.get('metric_edit_setting')
+        if editing:
+            value = text
+            if editing['field'] == 'bounds':
+                value = tuple(map(int, text.split()))
+                if len(value) != 2:
+                    raise ValueError('Нужны две границы.')
+            elif editing['field'] == 'unit' and text == '-':
+                value = ''
+            elif editing['field'] == 'kind':
+                raise ValueError('Выбери тип кнопкой.')
+            metrics.edit_question(user_id, editing['qid'], editing['field'], value)
+            await state.clear()
+            await settings_item(message, user_id, editing['period'], editing['qid'])
+            await asyncio.to_thread(safe_sync_daily_metrics,user_id,user_today(user_id))
+            return
+        draft, field = data['metric_draft'], data['metric_field']
+        if field == 'name':
+            if not text or len(text) > 60:
+                raise ValueError('Название — от 1 до 60 символов.')
+            draft['name'] = text
+            await state.update_data(metric_draft=draft, metric_field='prompt')
+            await message.answer('Как сформулировать вопрос? Например: Как оценишь свою энергию?')
+        elif field == 'prompt':
+            if not text or len(text) > 500:
+                raise ValueError('Вопрос — от 1 до 500 символов.')
+            draft['prompt'] = text
+            await state.update_data(metric_draft=draft, metric_field='kind')
+            await message.answer('Какой ответ нужен?', reply_markup=controls(type_buttons(draft['period'])))
+        elif field == 'bounds':
+            parts = text.split()
+            if len(parts) != 2:
+                raise ValueError('Введи две целые границы, например: 1 5.')
+            low, high = map(int, parts)
+            if low >= high:
+                raise ValueError('Вторая граница должна быть больше первой.')
+            draft.update(minimum=low, maximum=high)
+            await state.update_data(metric_draft=draft, metric_field='unit')
+            await message.answer('Единица измерения? Или отправь «-», если она не нужна.')
+        elif field == 'unit':
+            draft['unit'] = '' if text == '-' else text
+            await finish_creation(message, state, user_id, draft)
+    except (ValueError, KeyError) as error:
+        await message.answer(str(error) if isinstance(error, ValueError) else 'Открой «Мои показатели» заново.')
 
 @router.message(Command("change_time"))
 async def change_time_start(message: Message, state: FSMContext, user_id: int):
@@ -356,9 +446,7 @@ async def schedule_morning_time(message: Message, state: FSMContext):
     value = (message.text or "").strip()
 
     try:
-        hour, minute = map(int, value.split(":"))
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError
+        parse_clock_time(value)
     except (ValueError, AttributeError):
         await message.answer(
             "Не понял время.\n"
@@ -380,9 +468,7 @@ async def schedule_evening_time(message: Message, state: FSMContext, user_id: in
     value = (message.text or "").strip()
 
     try:
-        hour, minute = map(int, value.split(":"))
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError
+        parse_clock_time(value)
     except (ValueError, AttributeError):
         await message.answer(
             "Не понял время.\n"
@@ -467,10 +553,6 @@ async def edit_day_date(message: Message, state: FSMContext, user_id: int):
             display_value = "Не заполнено"
         elif i in (3, 9):
             display_value = f"{value // 60}:{value % 60:02d}"
-        elif i in (4, 5, 6, 7):
-            display_value = str(value)
-        elif i == 8:
-            display_value = str(value)
         else:
             display_value = str(value)
 
@@ -528,20 +610,11 @@ async def edit_day_value(message: Message, state: FSMContext, user_id: int):
 
     try:
         if field in ("sleep_start", "wake_time"):
-            hour, minute = map(int, value.split(":"))
-
-            if not (0 <= hour <= 23 and 0 <= minute <= 59):
-                raise ValueError
-
+            hour, minute = parse_clock_time(value)
             new_value = f"{hour:02d}:{minute:02d}"
 
         elif field in ("sleep_duration_minutes", "screen_time_minutes"):
-            hour, minute = map(int, value.split(":"))
-
-            if hour < 0 or not (0 <= minute <= 59):
-                raise ValueError
-
-            new_value = hour * 60 + minute
+            new_value = parse_duration_minutes(value)
 
         else:
             new_value = int(value)
@@ -580,7 +653,7 @@ async def edit_day_value(message: Message, state: FSMContext, user_id: int):
 
     await state.clear()
 
-    safe_sync_daily_metrics(user_id, selected_date)
+    await asyncio.to_thread(safe_sync_daily_metrics,user_id,selected_date)
 
     await message.answer(
         "✅ Показатель успешно обновлён!\n\n"

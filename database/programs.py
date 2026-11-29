@@ -1,3 +1,5 @@
+# Хранение личных программ: дни, упражнения, порядок, активация и архив.
+# План описывает намерения; выполненные подходы хранятся отдельно.
 """Owned program documents. List order defines day/exercise/template order."""
 import math
 import sqlite3
@@ -162,7 +164,7 @@ def update_program(user_id, program_id, *, name=None, days=None, expected_revisi
             requested = [d['id'] for d in days if d.get('id') is not None]
             if len(set(requested)) != len(requested) or not set(requested) <= set(old_ids):
                 raise ProgramAccessError('День не принадлежит программе или повторяется.')
-            # Move positions out of the destination range before reordering.
+            # Освобождаем номера позиций, чтобы перестановка не нарушила UNIQUE.
             offset = c.execute('SELECT COALESCE(MAX(position),0) FROM program_days WHERE program_id=?', (program_id,)).fetchone()[0] + len(days) + 1
             c.execute('UPDATE program_days SET position=position+? WHERE program_id=?', (offset, program_id))
             for day_id in set(old_ids) - set(requested):

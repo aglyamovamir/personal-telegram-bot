@@ -1,3 +1,5 @@
+# Миграция v1: владельцы старых фактов и личные настройки.
+# Только для выбранной офлайн-копии с резервной копией; не часть старта бота.
 """Explicit offline migration. Never imported or run by bot startup."""
 
 import argparse

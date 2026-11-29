@@ -1,7 +1,15 @@
+# Экспорт сохранённых фактов в Google Sheets доступен только владельцу.
+# SQLite остаётся источником данных даже при ошибке сети или Google.
 import os
 import json
 import base64
 import logging
+from collections import defaultdict, deque
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from database.analytics import assisted
+from threading import Lock
+from zoneinfo import ZoneInfo
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -9,6 +17,7 @@ from google.oauth2.service_account import Credentials
 from database.db import get_daily_metrics, has_workout_on_date, get_user, get_initial_owner_telegram_id, get_workout, get_workout_sets
 
 SPREADSHEET_ID = "1zqO0E-zAHgr8pAB0Lqcb-txqEnSbbRNq_x69MATF2dM"
+_workout_sync_lock = Lock()
 
 
 def get_sheet(user_id, sheet_name=None):
@@ -30,6 +39,7 @@ def get_sheet(user_id, sheet_name=None):
         )
 
     client = gspread.authorize(creds)
+    client.set_timeout(15)
     spreadsheet = client.open_by_key(SPREADSHEET_ID)
 
     if sheet_name is None:
@@ -81,149 +91,407 @@ def format_daily_row(user_id, metrics):
 
 
 
+_daily_sync_lock = Lock()
+
+
+def _daily_number(value):
+    if value is None or value == '':
+        return ''
+    result = Decimal(str(value).replace(',', '.'))
+    if not result.is_finite():
+        raise ValueError('Некорректное число в дневных показателях.')
+    return int(result) if result == result.to_integral_value() else float(result)
+
+
+def _daily_date(value):
+    if isinstance(value, (int,float)):
+        return int(value)
+    if isinstance(value, str):
+        for pattern in ('%d.%m.%Y','%Y-%m-%d'):
+            try:
+                return to_sheets_date(datetime.strptime(value, pattern).date().isoformat())
+            except ValueError:
+                pass
+    return None
+
+
+def _daily_value(question, value, component=''):
+    if value is None:
+        return ''
+    if question['kind'] == 'nutrition':
+        return _daily_number(value.get(component))
+    if question['kind'] == 'time':
+        h, m = map(int, value.split(':'))
+        return (h*60+m)/1440
+    if question['kind'] == 'duration':
+        return value/1440
+    if question['kind'] in ('number','scale','boolean'):
+        return _daily_number(value)
+    return str(value)
+
+
+def _daily_columns(user_id, sheet, raw):
+    """Связь со столбцом хранится по ID вопроса: переименование сохраняет ответы."""
+    from database import db, metrics
+    from gspread.utils import rowcol_to_a1
+    if not metrics.available():
+        return []
+    headers = list(raw[0]) if raw else []
+    width = max(11, max((len(row) for row in raw), default=0))
+    with db._connection() as c:
+        definitions = metrics.rows(c, '''SELECT DISTINCT a.period,q.* FROM metric_answers a
+            JOIN metric_questions q ON q.id=a.question_id AND q.user_id=a.user_id WHERE a.user_id=? ORDER BY q.id,a.period''', (user_id,))
+        stored = metrics.rows(c, 'SELECT * FROM sheet_columns WHERE user_id=?', (user_id,))
+    width = max([width] + [r['column_index'] for r in stored])
+    columns = []
+    header_updates = []
+    mapping_updates = []
+    for q in definitions:
+        if metrics.BASE_PERIOD.get(q['code']) == q['period']:
+            continue  # Эти базовые ответы уже находятся в прежних A:K.
+        parts = ['calories','protein','fat','carbs'] if q['kind'] == 'nutrition' else ['']
+        for component in parts:
+            label = {'calories':'Калории','protein':'Белки','fat':'Жиры','carbs':'Углеводы'}.get(component,q['name'])
+            label += ' утром' if q['period'] == 'morning' else ' вечером'
+            source_label = label
+            saved = next((r for r in stored if r['period']==q['period'] and r['question_id']==q['id'] and r['component']==component),None)
+            if saved:
+                if saved['label'] == source_label:
+                    label = saved['header']  # Суффикс не меняем из-за переименования другого вопроса.
+                column = saved['column_index']
+                present = headers[column-1] if column <= len(headers) else ''
+                if present not in (saved['header'],label):
+                    matches = [i+1 for i,h in enumerate(headers) if h in (saved['header'],label)]
+                    if len(matches) == 1:
+                        column = matches[0]
+                    elif present or any(len(row)>=column and row[column-1] != '' for row in raw[1:]):
+                        raise ValueError('Столбцы Google Sheets изменены вручную; проверь заголовки перед экспортом.')
+            else:
+                width += 1
+                column = width
+            # Одинаковые названия собственных вопросов получают понятный суффикс.
+            base, suffix = label, 2
+            while any(h == label and i+1 != column for i,h in enumerate(headers)):
+                label = f'{base} ({suffix})'
+                suffix += 1
+            if not saved:
+                with db._connection(True) as c:
+                    c.execute('INSERT INTO sheet_columns VALUES (?,?,?,?,?,?,?)',
+                              (user_id,q['period'],q['id'],component,column,label,source_label))
+            old_header = headers[column-1] if column <= len(headers) else ''
+            if old_header != label:
+                header_updates.append({'range':rowcol_to_a1(1,column),'values':[[label]]})
+            while len(headers)<column:
+                headers.append('')
+            headers[column-1] = label
+            mapping_updates.append((column,label,source_label,user_id,q['period'],q['id'],component))
+            columns.append((q,component,column))
+    if len({col for _,_,col in columns}) != len(columns):
+        raise ValueError('Неоднозначное соответствие столбцов; экспорт остановлен.')
+    needed = max([11]+[col for _,_,col in columns])
+    if needed > sheet.col_count:
+        sheet.add_cols(needed-sheet.col_count)
+    if header_updates:
+        sheet.batch_update(header_updates,value_input_option='RAW')
+    with db._connection(True) as c:
+        c.executemany('''UPDATE sheet_columns SET column_index=?,header=?,label=?
+            WHERE user_id=? AND period=? AND question_id=? AND component=?''',mapping_updates)
+    return columns
+
+
 def sync_daily_metrics(user_id, date):
     if not export_enabled(user_id):
         return False
-    metrics = get_daily_metrics(user_id, date)
+    # Один процесс не должен одновременно выделить два столбца одному вопросу.
+    with _daily_sync_lock:
+        return _sync_daily_metrics(user_id, date)
 
-    if metrics is None:
-        print(f"No daily metrics found for {date}")
-        return
 
+def _sync_daily_metrics(user_id, date):
+    from database import metrics
+    from gspread.utils import rowcol_to_a1
+    legacy = get_daily_metrics(user_id, date)
+    values = {period: metrics.answers(user_id,date,period) for period in metrics.PERIODS} if metrics.available() else {}
     sheet = get_sheet(user_id)
-    row = format_daily_row(user_id, metrics)
+    # Форматированное "67,50" нельзя отправлять обратно как RAW-строку.
+    raw = sheet.get_all_values(value_render_option='UNFORMATTED_VALUE')
+    columns = _daily_columns(user_id,sheet,raw)
+    if legacy is None and not any(values.values()):
+        return False  # Заголовки переименованы; строки без данных не создаём.
+    legacy = legacy or (date,)+(None,)*9
+    row = format_daily_row(user_id,legacy)
+    row[0] = to_sheets_date(date)
+    for i in (1,6):
+        if row[i] != '':
+            h,m = map(int,row[i].split(':'))
+            row[i] = (h*60+m)/1440
+    for i in (3,4):
+        if row[i] != '':
+            h,m = map(int,row[i].split(':'))
+            row[i] = (h*60+m)/1440
+    for i in (2,5,8,9,10):
+        row[i] = _daily_number(row[i])
+    matches = [i for i,r in enumerate(raw[1:],2) if r and _daily_date(r[0]) == row[0]]
+    target = matches[0] if matches else max(2,len(raw)+1)
+    if target > sheet.row_count:
+        sheet.add_rows(target-sheet.row_count)
+    # Обновляем только этот день и свои столбцы. Другие строки и формулы остаются.
+    updates = [{'range':f'A{target}:K{target}','values':[row]}]
+    formats = [
+        {'range':f'A{target}', 'format':{'numberFormat':{'type':'DATE','pattern':'dd.mm.yyyy'}}},
+        {'range':f'B{target}', 'format':{'numberFormat':{'type':'TIME','pattern':'[h]:mm'}}},
+        {'range':f'C{target}', 'format':{'numberFormat':{'type':'NUMBER','pattern':'0'}}},
+        {'range':f'D{target}:E{target}', 'format':{'numberFormat':{'type':'TIME','pattern':'hh:mm'}}},
+        {'range':f'F{target}', 'format':{'numberFormat':{'type':'NUMBER','pattern':'0'}}},
+        {'range':f'G{target}', 'format':{'numberFormat':{'type':'TIME','pattern':'[h]:mm'}}},
+        {'range':f'I{target}:K{target}', 'format':{'numberFormat':{'type':'NUMBER','pattern':'0'}}},
+    ]
+    for q,component,column in columns:
+        answers = values[q['period']]
+        if q['id'] not in answers:
+            continue
+        cell = rowcol_to_a1(target,column)
+        value = _daily_value(q,answers[q['id']],component)
+        updates.append({'range':cell,'values':[[value]]})
+        kind = q['kind']
+        if kind == 'text':
+            form = {'type':'TEXT'}
+        elif kind in ('time','duration'):
+            form = {'type':'TIME','pattern':'hh:mm' if kind=='time' else '[h]:mm'}
+        else:
+            form = {'type':'NUMBER','pattern':'0' if kind in ('boolean','scale') else '0.00'}
+        formats.append({'range':cell,'format':{'numberFormat':form}})
+    # Один пакет данных вместо отдельного сетевого запроса для каждого показателя.
+    sheet.batch_update(updates,value_input_option='RAW')
+    sheet.batch_format(formats)
+    return True
 
-    all_values = sheet.get_all_values()
-
-    target_row = None
-
-    for row_number, sheet_row in enumerate(all_values[1:], start=2):
-        if sheet_row and sheet_row[0] == row[0]:
-            target_row = row_number
-            break
-
-    if target_row is None:
-        sheet.append_row(row)
-        print(f"Daily metrics added: {date}")
-    else:
-        sheet.update(
-            f"A{target_row}:K{target_row}",
-            [row]
-        )
-        print(f"Daily metrics updated: {date}")
-
-    # Сортировка по дате в формате YYYY-MM-DD
-    all_values = sheet.get_all_values()
-
-    data_rows = all_values[1:]
-
-    data_rows.sort(
-        key=lambda row: (
-            row[0][6:10] + "-" + row[0][3:5] + "-" + row[0][0:2]
-            if row and len(row[0]) == 10
-            else ""
-        )
-    )
-
-    if data_rows:
-        sheet.update(
-            f"A2:K{len(data_rows) + 1}",
-            data_rows
-        )
 
 
 def sync_workout(user_id, workout_id):
+    # Lock защищает чтение и добавление только внутри одного процесса (singleton).
+    with _workout_sync_lock:
+        return _sync_workout(user_id, workout_id)
+
+
+def _sync_workout(user_id, workout_id):
     if not export_enabled(user_id):
         return False
-    # Ownership is checked before opening any Google connection.
-    workout_id, workout_type, started_at, finished_at = get_workout(user_id, workout_id)
+
+    # Проверка принадлежности тренировки пользователю
+    workout_id, workout_type, started_at, finished_at = get_workout(
+        user_id, workout_id
+    )
     sets = get_workout_sets(user_id, workout_id, export=True)
 
     if finished_at is None:
         print(f"Workout {workout_id} is not finished")
-        return
-
-    # ---------- Workouts ----------
-
-    from datetime import datetime
+        return False
 
     started = datetime.fromisoformat(started_at)
     finished = datetime.fromisoformat(finished_at)
 
-    # Legacy starts are naive, while new completion timestamps include offset.
-    from zoneinfo import ZoneInfo
-    zone = ZoneInfo(get_user(user_id)['timezone'])
+    # Поддержка старых и новых форматов времени
+    zone = ZoneInfo(get_user(user_id)["timezone"])
+
     if started.tzinfo is None:
         started = started.replace(tzinfo=zone)
+
     if finished.tzinfo is None:
         finished = finished.replace(tzinfo=zone)
-    duration_min = round((finished.timestamp() - started.timestamp()) / 60)
+
+    started = started.astimezone(zone)
+    finished = finished.astimezone(zone)
+    if finished.timestamp() < started.timestamp():
+        raise ValueError("Workout finishes before it starts")
+
+    duration_min = round(
+        (finished.timestamp() - started.timestamp()) / 60
+    )
 
     total_sets = len(sets)
-    working_sets = sum(1 for row in sets if row[4] == 0)
+    working_sets = sum(
+        1 for row in sets if row[4] == 0
+    )
     total_volume = sum(
         row[5] * row[6]
         for row in sets
-        if row[4] == 0
+        if row[4] == 0 and not assisted(row[1])
     )
 
+    # ==========================================
+    # WORKOUTS
+    # ==========================================
+
     workout_row = [
-        workout_id,
-        started_at[:10],
+        int(workout_id),
+        to_sheets_date(started.isoformat()),
         workout_type,
         "completed",
-        started_at,
-        duration_min,
-        total_sets,
-        working_sets,
-        total_volume
+        to_sheets_datetime(started.isoformat()),
+        int(duration_min),
+        int(total_sets),
+        int(working_sets),
+        float(total_volume)
     ]
 
     workouts_sheet = get_sheet(user_id, "Workouts")
 
-    all_values = workouts_sheet.get_all_values()
+    # Форматирование числовых полей и дат
+    workouts_sheet.batch_format([
+        {
+            "range": "A2:A",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "B2:B",
+            "format": {
+                "numberFormat": {
+                    "type": "DATE",
+                    "pattern": "yyyy-mm-dd"
+                }
+            }
+        },
+        {
+            "range": "E2:E",
+            "format": {
+                "numberFormat": {
+                    "type": "DATE_TIME",
+                    "pattern": "dd.MM.yyyy hh:mm:ss"
+                }
+            }
+        },
+        {
+            "range": "F2:H",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "I2:I",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0.00"
+                }
+            }
+        }
+    ])
+
+    all_values = workouts_sheet.get_all_values(value_render_option="UNFORMATTED_VALUE")
 
     target_row = None
 
-    for row_number, sheet_row in enumerate(all_values[1:], start=2):
-        if sheet_row and str(sheet_row[0]) == str(workout_id):
+    for row_number, sheet_row in enumerate(
+        all_values[1:], start=2
+    ):
+        if sheet_row and _sheet_id(sheet_row[0]) == workout_id:
             target_row = row_number
             break
 
     if target_row is None:
-        workouts_sheet.append_row(workout_row)
+        workouts_sheet.append_row(
+            workout_row,
+            value_input_option="RAW"
+        )
         print(f"Workout added: {workout_id}")
     else:
         workouts_sheet.update(
-            f"A{target_row}:I{target_row}",
-            [workout_row]
+            range_name=f"A{target_row}:I{target_row}",
+            values=[workout_row],
+            value_input_option="RAW"
         )
         print(f"Workout updated: {workout_id}")
 
-    # ---------- Sets ----------
-
+    # ==========================================
+    # SETS
+    # ==========================================
 
     sets_sheet = get_sheet(user_id, "Sets")
 
-    existing_sets = sets_sheet.get_all_values()
+    # Форматирование числовых полей и дат
+    sets_sheet.batch_format([
+        {
+            "range": "A2:A",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "B2:B",
+            "format": {
+                "numberFormat": {
+                    "type": "DATE",
+                    "pattern": "yyyy-mm-dd"
+                }
+            }
+        },
+        {
+            "range": "F2:H",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "I2:I",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0.00"
+                }
+            }
+        },
+        {
+            "range": "J2:J",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0"
+                }
+            }
+        },
+        {
+            "range": "K2:K",
+            "format": {
+                "numberFormat": {
+                    "type": "NUMBER",
+                    "pattern": "0.00"
+                }
+            }
+        }
+    ])
 
-    existing_set_keys = set()
-
-    for row in existing_sets[1:]:
-        if len(row) > 5 and row[5]:
-            existing_set_keys.add(('set_id', str(row[5])))
+    existing_sets = sets_sheet.get_all_values(value_render_option="UNFORMATTED_VALUE")
+    existing_by_id = {}
+    legacy_rows = defaultdict(deque)
+    for row_number, row in enumerate(existing_sets[1:], start=2):
+        if not row or _sheet_id(row[0]) != workout_id:
             continue
-        if len(row) >= 8 and row[0] and row[3] and row[6]:
-            key = (
-                str(row[0]),
-                str(row[3]),
-                str(float(row[6]))
-            )
-            existing_set_keys.add(key)
+        set_id = _sheet_id(row[5]) if len(row) > 5 else None
+        if set_id is not None:
+            existing_by_id.setdefault(set_id, row_number)
+        elif len(row) >= 8:
+            # Consume each legacy row once, including repeated exercise blocks.
+            exercise_key = str(row[3]).strip() or str(row[4]).strip()
+            legacy_rows[(exercise_key, _sheet_id(row[6]))].append(row_number)
 
+    rows_to_update = []
     rows_to_add = []
 
-    
     for set_row in sets:
         (
             _set_id,
@@ -235,41 +503,51 @@ def sync_workout(user_id, workout_id):
             reps
         ) = set_row
 
-        volume = weight * reps
-        legacy_key = (
-            str(workout_id),
-            str(exercise_id),
-            str(float(set_number))
-        )
-        key = ('set_id', str(_set_id))
+        volume = 0 if assisted(exercise_id) else weight * reps
 
         canonical_exercise_name = exercise_name
 
         row = [
-            workout_id,
-            started_at[:10],
+            int(workout_id),
+            to_sheets_date(started.isoformat()),
             workout_type,
             exercise_id or "",
             canonical_exercise_name,
-            _set_id,
-            set_number,
-            is_warmup,
-            weight,
-            reps,
-            volume
+            int(_set_id),
+            int(set_number),
+            int(is_warmup),
+            float(weight),
+            int(reps),
+            float(volume)
         ]
 
-        if key not in existing_set_keys and legacy_key not in existing_set_keys:
+        target_row = existing_by_id.get(_set_id)
+        if target_row is None:
+            legacy_key = (str(exercise_id or canonical_exercise_name).strip(), int(set_number))
+            if legacy_rows[legacy_key]:
+                target_row = legacy_rows[legacy_key].popleft()
+        if target_row is None:
             rows_to_add.append(row)
-            existing_set_keys.add(key)
+        else:
+            # RAW + int/float задают тип значения; один формат ячейки этого не делает.
+            rows_to_update.append({"range": f"A{target_row}:K{target_row}", "values": [row]})
+
+    if rows_to_update:
+        sets_sheet.batch_update(rows_to_update, value_input_option="RAW")
 
     if rows_to_add:
-        sets_sheet.append_rows(rows_to_add)
+        sets_sheet.append_rows(
+            rows_to_add,
+            value_input_option="RAW"
+        )
 
     print(
         f"Sets synced for workout {workout_id}: "
         f"{len(rows_to_add)} new sets"
     )
+
+    return True
+
 
 def export_enabled(user_id):
     configured = os.getenv('GOOGLE_SHEETS_OWNER_TELEGRAM_ID', '')
@@ -290,11 +568,44 @@ def safe_sync_daily_metrics(user_id, date):
 
 def safe_sync_workout(user_id, workout_id):
     try:
-        sync_workout(user_id, workout_id)
-        if export_enabled(user_id):
+        result = sync_workout(user_id, workout_id)
+        if result:
             workout = get_workout(user_id, workout_id)
             # Refresh the day flag as well, if metrics already exist.
-            sync_daily_metrics(user_id, workout[2][:10])
+            started = datetime.fromisoformat(workout[2])
+            zone = ZoneInfo(get_user(user_id)['timezone'])
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=zone)
+            sync_daily_metrics(user_id, started.astimezone(zone).date().isoformat())
+        return result
     except Exception:
         logging.getLogger(__name__).warning('Workout export failed; SQLite data is saved (internal user %s)', user_id)
         return False
+
+def to_sheets_datetime(iso_datetime):
+    dt = datetime.fromisoformat(iso_datetime)
+
+    # Сохраняем местное время тренировки, не переводя в UTC
+    dt = dt.replace(tzinfo=None)
+
+    sheets_epoch = datetime(1899, 12, 30)
+
+    return (dt - sheets_epoch).total_seconds() / 86400
+
+def to_sheets_date(iso_datetime):
+    dt = datetime.fromisoformat(iso_datetime[:10])
+    epoch = datetime(1899, 12, 30)
+    return (dt - epoch).days
+
+
+def _sheet_id(value):
+    """Read integer IDs from numeric cells or legacy text, independent of locale."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value).strip().replace(",", "."))
+        if number.is_finite() and number == number.to_integral_value():
+            return int(number)
+    except InvalidOperation:
+        pass
+    return None

@@ -153,7 +153,7 @@ class UnfinishedWorkoutTests(TelegramTestCase):
         self.assertEqual(programs.get_active_program(self.uid), program_before)
         self.assertIsNotNone(db.get_workout(self.uid, older)[3])
         self.assertEqual(db.get_active_workout(self.friend)[0], other)
-        self.assertIn('Выберите тренировочный день', self.messages()[-1].text)
+        self.assertIn('Тренировка и все её подходы удалены', self.messages()[-1].text)
         next_workout = sessions.start_day(self.uid)
         await self.click(111, confirmation)
         self.assertEqual(db.get_active_workout(self.uid)[0], next_workout['workout_id'])
@@ -190,7 +190,7 @@ class UnfinishedWorkoutTests(TelegramTestCase):
         self.assertIsNotNone(db.get_workout(self.uid, wid)[3])
         self.assertEqual(db.get_workout_sets(self.uid, wid), before)
         self.assertEqual(len(before), 1)
-        self.assertIn('Выберите тренировочный день', self.messages()[-1].text)
+        self.assertTrue(any('Подробный разбор' in str(getattr(r,'reply_markup','')) for r in self.session.requests))
 
     async def test_stale_continue_does_not_resume_another_workout(self):
         first = sessions.start_day(self.uid)

@@ -1,3 +1,5 @@
+# Общий справочник: русский / английский поиск упражнений и карточки.
+# Каталог общий, а программы и результаты пользователей — личные.
 """Read-only multilingual search over the existing shared catalog."""
 import re
 import sqlite3

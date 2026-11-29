@@ -1,3 +1,5 @@
+# Миграция v4: программа без обязательного планового числа рабочих подходов.
+# Перестраивает таблицу плана, сохраняя ID; реальные подходы не создаёт.
 """Explicit v3 -> v4: allow programs without planned working sets."""
 import argparse
 import re

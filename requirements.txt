@@ -1,6 +1,7 @@
-aiogram
-python-dotenv
-gspread
-google-auth
-APScheduler
-matplotlib>=3.10,<4
+# Версии, на которых проверен бот. Обновлять вместе с запуском тестов.
+aiogram==3.31.0
+python-dotenv==1.2.3
+gspread==6.2.1
+google-auth==2.59.1
+APScheduler==3.11.3
+matplotlib==3.11.2

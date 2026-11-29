@@ -8,20 +8,23 @@ from unittest.mock import AsyncMock, patch
 from aiogram import Bot, Dispatcher, Router
 from aiogram.client.session.base import BaseSession
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
-from aiogram.methods import SendMessage, EditMessageText
+from aiogram.methods import SendMessage, SendPhoto, EditMessageText
 from aiogram.types import Update, Message, User, Chat, CallbackQuery
 
 from access import PrivateAccessMiddleware
 from access import allowed_telegram_ids
 from database import db, programs, sessions
+from database import metrics as personal_metrics
 from database.migrations import migrate
 from database.migrations_v2 import migrate_v2
 from database.migrations_v3 import migrate_v3
 from database.migrations_v4 import migrate_v4
+from database.migrations_v5 import migrate_v5
 from handlers import start, daily, today, program_editor, analytics
 from legacy_schema import create_legacy_database
 from scheduler import send_reminder, reschedule_notifications
 from states.workout import WorkoutState
+from states.daily import DailySurveyState, DailyScheduleState, DailyEditState
 from program_fixtures import seed_catalog, friend_program, import_legacy_program, WORKOUTS
 
 
@@ -30,22 +33,29 @@ class FakeSession(BaseSession):
         super().__init__()
         self.requests = []
         self.edits = []
+        self.delivered = []
 
     async def close(self):
         pass
 
     async def make_request(self, bot, method, timeout=None):
+        edited_id = None
         if isinstance(method, EditMessageText):
+            edited_id = method.message_id
             self.edits.append(method)
             # Keep the existing screen assertions independent of send vs edit.
             method = SendMessage(chat_id=method.chat_id, text=method.text,
                                  reply_markup=method.reply_markup, parse_mode=method.parse_mode)
         self.requests.append(method)
-        if isinstance(method, SendMessage):
-            return Message(message_id=len(self.requests), date=datetime.now(timezone.utc),
-                           chat=Chat(id=int(method.chat_id), type='private'), text=method.text,
+        if isinstance(method, (SendMessage, SendPhoto)):
+            result = Message(message_id=edited_id or 100000+len(self.requests), date=datetime.now(timezone.utc),
+                           chat=Chat(id=int(method.chat_id), type='private'),
+                           text=method.text if isinstance(method,SendMessage) else None,
+                           caption=method.caption if isinstance(method,SendPhoto) else None,
                            from_user=User(id=bot.id, is_bot=True, first_name='Bot'),
                            reply_markup=method.reply_markup if hasattr(method.reply_markup, 'inline_keyboard') else None)
+            self.delivered.append(result)
+            return result
         return True
 
     async def stream_content(self, *args, **kwargs):
@@ -63,6 +73,7 @@ class TelegramTestCase(unittest.IsolatedAsyncioTestCase):
         migrate_v2(path)
         migrate_v3(path)
         migrate_v4(path)
+        migrate_v5(path)
         patcher = patch.object(db, 'DB_PATH', str(path))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -78,6 +89,8 @@ class TelegramTestCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(charts.stop)
         self.session = FakeSession()
         self.bot = Bot(token='123456:FAKE_TEST_TOKEN', session=self.session)
+        from chat import CaptureMessages
+        self.bot.session.middleware(CaptureMessages())
         self.dp = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
         self.dp.message.outer_middleware(PrivateAccessMiddleware())
         self.dp.callback_query.outer_middleware(PrivateAccessMiddleware())
@@ -183,11 +196,11 @@ class HandlerTests(TelegramTestCase):
         self.assertEqual(db.get_workout_sets(self.uid, a)[0][4:], (20, 10))
         self.assertEqual(db.get_workout_sets(self.friend, b)[0][4:], (90, 8))
 
-    async def test_commands_and_reminders_do_not_replace_active_workout_fsm(self):
+    async def test_non_survey_commands_and_reminders_preserve_workout_fsm(self):
         await self.click(111, 'workout_A')
         context = self.context(111)
         before = await context.get_data()
-        for text in ('/morning', '/evening', '/change_time', '/edit_day', '🌅 Утро', '/start', '/today', '/help'):
+        for text in ('/change_time', '/edit_day', '/start', '/today', '/help'):
             await self.send(111, text)
             self.assertEqual(await context.get_state(), WorkoutState.waiting_for_exercise_input.state)
             self.assertEqual(await context.get_data(), before)
@@ -235,6 +248,69 @@ class HandlerTests(TelegramTestCase):
             await self.send(222, text)
         self.assertEqual(db.get_user_settings(self.friend)[:2], ('09:00', '23:00'))
         self.assertIsNone(db.get_user_settings(self.uid))
+
+    async def test_morning_distinguishes_clock_time_from_duration(self):
+        await self.send(111, '/morning')
+        for value in ('24:00', '23:60', '-1:15', 'wrong'):
+            await self.send(111, value)
+            self.assertEqual(await self.context(111).get_state(), DailySurveyState.answer.state)
+            qid = (await self.context(111).get_data())['metric_question']
+            self.assertEqual(personal_metrics.question(self.uid,qid)['code'],'sleep_start')
+        await self.send(111, ' 7:05 ')
+        self.assertEqual(db.get_daily_metrics(self.uid,db.user_today(self.uid))[1], '07:05')
+        await self.send(111, '23:59')
+        for value in ('2:60', '-1:00'):
+            await self.send(111, value)
+            self.assertEqual(await self.context(111).get_state(), DailySurveyState.answer.state)
+            qid = (await self.context(111).get_data())['metric_question']
+            self.assertEqual(personal_metrics.question(self.uid,qid)['code'],'sleep_duration_minutes')
+        await self.send(111, '25:05')
+        await self.send(111, '88')
+        metrics = db.get_daily_metrics(self.uid, db.user_today(self.uid))
+        self.assertEqual(metrics[1:5], ('07:05', '23:59', 1505, 88))
+
+    async def test_evening_duration_validation_preserves_morning_fields(self):
+        day = db.user_today(self.uid)
+        db.save_morning_metrics(self.uid, day, '23:00', '07:00', 480, 80)
+        for text in ('/evening', '7', '3', '8', '1234'):
+            await self.send(111, text)
+        for value in ('-1:00', '2:60'):
+            await self.send(111, value)
+            self.assertEqual(await self.context(111).get_state(), DailySurveyState.answer.state)
+            qid = (await self.context(111).get_data())['metric_question']
+            self.assertEqual(personal_metrics.question(self.uid,qid)['code'],'screen_time_minutes')
+        await self.send(111, '25:05')
+        metrics = db.get_daily_metrics(self.uid, day)
+        self.assertEqual(metrics[1:5], ('23:00', '07:00', 480, 80))
+        self.assertEqual(metrics[5:], (7, 3, 8, 1234, 1505))
+
+    async def test_schedule_rejects_invalid_clocks_without_reformatting_valid_input(self):
+        await self.send(111, '/change_time')
+        for value in ('24:00', '12:60'):
+            await self.send(111, value)
+            self.assertEqual(await self.context(111).get_state(), DailyScheduleState.morning_time.state)
+        await self.send(111, ' 7:05 ')
+        await self.send(111, '24:00')
+        self.assertEqual(await self.context(111).get_state(), DailyScheduleState.evening_time.state)
+        await self.send(111, '23:59')
+        self.assertEqual(db.get_user_settings(self.uid)[:2], ('7:05', '23:59'))
+
+    async def test_edit_time_and_duration_keep_existing_formats_and_other_fields(self):
+        day = db.user_today(self.uid)
+        date_text = datetime.fromisoformat(day).strftime('%d.%m.%Y')
+        db.save_morning_metrics(self.uid, day, '23:00', '07:00', 480, 80)
+        for text in ('/edit_day', date_text, '1', '24:00'):
+            await self.send(111, text)
+        self.assertEqual(await self.context(111).get_state(), DailyEditState.value.state)
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[1], '23:00')
+        await self.send(111, '7:05')
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[1], '07:05')
+        for text in ('/edit_day', date_text, '3', '2:60'):
+            await self.send(111, text)
+        self.assertEqual(await self.context(111).get_state(), DailyEditState.value.state)
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[3], 480)
+        await self.send(111, '25:05')
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[1:5], ('07:05', '07:00', 1505, 80))
 
     async def test_restart_orphan_can_be_explicitly_finished_or_cancelled(self):
         wid = db.create_workout(self.uid, 'A')  # No in-memory FSM after restart.

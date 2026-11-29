@@ -1,5 +1,9 @@
+# Telegram-сценарии тренировки и истории: команды, кнопки, ввод и показ результата.
+# Сохранение и правила переходов — в database/sessions.py и database/db.py.
 from uuid import uuid4
 import sqlite3
+import asyncio
+import chat
 
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
@@ -20,6 +24,32 @@ from handlers import unfinished_workout_views as unfinished_views
 from handlers.workout_navigation import park_workout_state, clear_workout_state
 
 router = Router()
+
+# Согласованный текст инструкции, отдельно от логики тренировки.
+INSTRUCTIONS = """<b>Братка, привет! 👋</b>
+
+Я — телеграм-бот, который поможет тебе отслеживать сон, повседневные показатели и прогресс в тренировках. Я очень люблю цифры, а ещё сильнее — их историю, поэтому помогаю сохранять показатели и следить за тем, как они меняются. Согласись, приятно было бы увидеть после месяца стабильных тренировок красивый график своего прогресса? А для этого нужна программа тренировок, которой ты будешь следовать на протяжении месяца. Ну что ж, разберёмся в кнопках. В основном меню их четыре.
+
+<b>🌅 Утро</b> — здесь ты записываешь время, продолжительность и оценку сна. Вопросы можно подстроить под себя: добавить готовые или придумать свои, убрать ненужные и поменять порядок. Например, добавить утренний вес. Настроить вопросы: <b>меню команд → Мои показатели</b>.
+
+<b>🌙 Вечер</b> — здесь ты записываешь продуктивность, стресс, настроение, шаги и экранное время. Вечерние вопросы тоже можно настроить через <b>«Мои показатели»</b>, например добавить питание за день. Для необязательных вопросов утром и вечером есть кнопка <b>«Нет данных»</b> — воспользуйся ей, если сегодня не удалось записать показатель.
+
+<b>🏋️ Тренировка</b> позволяет создавать программу и записывать занятия в соответствии с ней. Это основной инструмент для проведения тренировок.
+
+<b>📊 Аналитика</b> — здесь ты можешь посмотреть всю историю тренировок, открыть подробный разбор занятия и проанализировать прогресс по каждому упражнению или типу тренировок.
+
+Открыть эту подсказку снова: /instructions"""
+
+
+@router.message(Command("instructions"))
+async def instructions_command(message: Message, user_id: int):
+    chat.activate(user_id)
+    sent = await message.answer(INSTRUCTIONS, parse_mode="HTML")
+    from database.metrics import available
+    if available():
+        chat.save_card(user_id, "welcome", message.chat.id, [sent.message_id])
+
+
 
 @router.message(Command("help"))
 async def help_command(message: Message):
@@ -58,7 +88,18 @@ def format_exercise_sets(sets):
     return text
 
 
+async def after_workout_finished(message, state, user_id, workout_id):
+    # Завершение уже записано в SQLite. Теперь убираем ввод, выгружаем и показываем итог.
+    await clear_workout_state(state, workout_id)
+    await asyncio.to_thread(safe_sync_workout,user_id,workout_id)
+    chat.activate(user_id)
+    delivered = await send_completion_report(message, user_id, workout_id)
+    if delivered:
+        await chat.cleanup(message.bot, user_id, f'workout:{workout_id}')
+
+
 async def show_session(message, state, user_id, session, *, initial=False):
+    chat.track(message, user_id, f'workout:{session["workout_id"]}')
     progress = session['progress']
     index = progress['current']
     exercise = session['snapshot']['exercises'][index]
@@ -228,10 +269,7 @@ async def unfinished_workout_action(callback, state, user_id: int):
             await ask_delete_workout(callback.message, state, user_id, workout_id, origin='card')
         elif action == 'finish':
             sessions.finish_unfinished_workout(user_id, workout_id, card['fingerprint'])
-            await clear_workout_state(state, workout_id)
-            safe_sync_workout(user_id, workout_id)
-            await send_completion_report(callback.message, user_id, workout_id)
-            await show_training(callback.message, state, user_id)
+            await after_workout_finished(callback.message, state, user_id, workout_id)
     except db.WorkoutAccessError as error:
         await callback.message.answer(str(error))
         await show_current_unfinished(callback.message, state, user_id, workout_id)
@@ -265,16 +303,16 @@ async def finish_legacy_workout(callback, state, user_id: int):
         await callback.answer('Кнопка устарела.')
         return
     db.finish_legacy_workout(user_id, wid)
-    await clear_workout_state(state, wid)
-    safe_sync_workout(user_id, wid)
-    await send_completion_report(callback.message, user_id, wid)
-    await show_training(callback.message, state, user_id)
+    await after_workout_finished(callback.message, state, user_id, wid)
     await callback.answer()
 
 
 @router.message(CommandStart())
 async def start_command(message: Message, user_id: int):
     reschedule_notifications(message.bot, user_id)
+    from database.metrics import available
+    if available() and not chat.card(user_id, 'welcome'):
+        await instructions_command(message, user_id)
     await message.answer('Главное меню. Продолжить тренировку: /resume', reply_markup=main_menu)
 
 
@@ -307,6 +345,12 @@ async def resume_command(message: Message, state, user_id: int):
 @router.callback_query(F.data == 'training')
 async def training_button(callback: CallbackQuery, state, user_id: int):
     await show_training(callback.message, state, user_id)
+    await callback.answer()
+
+
+@router.callback_query(F.data == 'resumetraining')
+async def resume_after_survey(callback, state, user_id: int):
+    await resume_training(callback.message, state, user_id)
     await callback.answer()
 
 
@@ -406,10 +450,7 @@ async def finish_workout_button(callback: CallbackQuery, state, user_id: int):
             await callback.answer('Тренировка изменилась. Откройте /resume.', show_alert=True)
             return
         sessions.finish_unfinished_workout(user_id, session['workout_id'], details['fingerprint'])
-        await clear_workout_state(state, session['workout_id'])
-        safe_sync_workout(user_id, session['workout_id'])
-        await send_completion_report(callback.message, user_id, session['workout_id'])
-        await show_training(callback.message, state, user_id)
+        await after_workout_finished(callback.message, state, user_id, session['workout_id'])
         await callback.answer()
 
 
@@ -455,10 +496,7 @@ async def exit_current_workout(message: Message, state, user_id: int):
         return
     details = sessions.get_unfinished_workout(user_id, active[0])
     sessions.finish_unfinished_workout(user_id, active[0], details['fingerprint'])
-    await clear_workout_state(state, active[0])
-    safe_sync_workout(user_id, active[0])
-    await send_completion_report(message, user_id, active[0])
-    await show_training(message, state, user_id)
+    await after_workout_finished(message, state, user_id, active[0])
 
 
 @router.message(F.text == '📚 История')
@@ -467,11 +505,11 @@ async def history_menu_button(message: Message, user_id: int):
 
 
 async def show_history_days(message, user_id):
-    groups = db.get_history_days(user_id)
-    await message.answer('Какую тренировку посмотреть?' if groups else 'Завершённых тренировок пока нет.',
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=g['title'], callback_data='hday:' + g['key'])] for g in groups
-        ]) if groups else None)
+    groups = [g for g in db.get_history_days(user_id) if g['workouts']]
+    rows = [[InlineKeyboardButton(text=g['title'], callback_data='hday:' + g['key'])] for g in groups]
+    await chat.send_card(message, user_id, 'history-browser',
+        'Какую тренировку посмотреть?' if groups else 'Завершённых тренировок пока нет.',
+        InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
 
 
 @router.callback_query(F.data == 'historydays')
@@ -499,7 +537,10 @@ async def history_day_selected(callback, user_id: int):
         await callback.message.answer('Завершённых тренировок этого дня пока нет.')
         await callback.answer()
         return
-    await show_history_workout(callback, user_id, group['workouts'][0])
+    if page >= len(group['workouts']):
+        await callback.answer('Больше тренировок нет.')
+        return
+    await show_history_workout(callback, user_id, group['workouts'][page])
 
 
 @router.callback_query(F.data.startswith('history:') | F.data.startswith('history_'))
@@ -534,9 +575,66 @@ async def show_history_workout(callback, user_id, workout):
         await callback.answer('Тренировка ещё не завершена.')
         return
     history = db.get_history_workout(user_id, workout[0])
-    for chunk in presentation.completed_history_chunks(history):
-        await callback.message.answer(chunk, parse_mode='HTML')
+    group = next(g for g in db.get_history_days(user_id) if any(w[0] == workout[0] for w in g['workouts']))
+    index = next(i for i, w in enumerate(group['workouts']) if w[0] == workout[0])
+    older = f'history:{group["workouts"][index+1][0]}' if index+1 < len(group['workouts']) else 'hbound:first'
+    newer = f'history:{group["workouts"][index-1][0]}' if index else 'hbound:last'
+    rows = [[InlineKeyboardButton(text='Предыдущая', callback_data=older), InlineKeyboardButton(text='Следующая', callback_data=newer)],
+            [InlineKeyboardButton(text='Другая дата', callback_data=f'hmonths:{group["key"]}:0')],
+            [InlineKeyboardButton(text='Подробный разбор', callback_data=f'an:report:{workout[0]}')],
+            [InlineKeyboardButton(text='Типы тренировок', callback_data='historydays')]]
+    await chat.send_card(callback.message, user_id, 'history-browser',
+                         '\n\n'.join(presentation.completed_history_chunks(history)), InlineKeyboardMarkup(inline_keyboard=rows))
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith('hbound:'))
+async def history_boundary(callback):
+    await callback.answer('Это последняя тренировка.' if callback.data.endswith('last') else 'Это первая тренировка.')
+
+
+@router.callback_query(F.data.startswith('hmonths:') | F.data.startswith('hdates:'))
+async def history_date_choice(callback, user_id: int):
+    parts = callback.data.split(':')
+    try:
+        key = ':'.join(parts[1:3])
+        group = next((g for g in db.get_history_days(user_id) if g['key'] == key), None)
+        if group is None:
+            raise ValueError('История недоступна.')
+        dated = []
+        for item in group['workouts']:
+            local, _ = presentation.local_datetime(item[2], db.get_user(user_id)['timezone'])
+            if local:
+                dated.append((item, local))
+        rows = []
+        if parts[0] == 'hmonths':
+            page = max(0, int(parts[3]))
+            months = sorted({d.strftime('%Y-%m') for _, d in dated}, reverse=True)
+            names = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь']
+            for month in months[page*8:page*8+8]:
+                label = names[int(month[-2:])-1] + ' ' + month[:4]
+                rows.append([InlineKeyboardButton(text=label, callback_data=f'hdates:{key}:{month}:0')])
+            count, prefix = len(months), f'hmonths:{key}'
+            text = 'Выбери месяц.'
+        else:
+            month, page = parts[3], max(0, int(parts[4]))
+            choices = [(w,d) for w,d in dated if d.strftime('%Y-%m') == month]
+            for item, local in choices[page*8:page*8+8]:
+                rows.append([InlineKeyboardButton(text=local.strftime('%d.%m.%Y · %H:%M'), callback_data=f'history:{item[0]}')])
+            count, prefix = len(choices), f'hdates:{key}:{month}'
+            text = 'Выбери тренировку.'
+        nav = []
+        if page:
+            nav.append(InlineKeyboardButton(text='←', callback_data=f'{prefix}:{page-1}'))
+        if (page+1)*8 < count:
+            nav.append(InlineKeyboardButton(text='→', callback_data=f'{prefix}:{page+1}'))
+        if nav:
+            rows.append(nav)
+        rows.append([InlineKeyboardButton(text='К последней', callback_data=f'hday:{key}')])
+        await chat.send_card(callback.message, user_id, 'history-browser', text, InlineKeyboardMarkup(inline_keyboard=rows))
+        await callback.answer()
+    except (ValueError, IndexError):
+        await callback.answer('Открой историю заново.', show_alert=True)
 
 
 @router.message(WorkoutState.waiting_for_exercise_input, F.text, ~F.text.startswith('/'), ~F.text.in_({'Мои программы', '🗂 Мои программы', '📊 Аналитика'}))
@@ -564,9 +662,7 @@ async def process_exercise_input(message: Message, state, user_id: int):
     for chunk in presentation.html_chunks(confirmation):
         await message.answer(chunk, parse_mode='HTML')
     if result is None:
-        await clear_workout_state(state, data['workout_id'])
-        safe_sync_workout(user_id, data['workout_id'])
-        await send_completion_report(message, user_id, data['workout_id'])
+        await after_workout_finished(message, state, user_id, data['workout_id'])
     else:
         await show_session(message, state, user_id, result)
 
@@ -677,8 +773,9 @@ async def confirm_workout_cancel(callback: CallbackQuery, state, user_id: int):
         await callback.message.answer('Удаление не выполнено. Данные сохранены; откройте /resume и при необходимости повторите /cancel.')
     else:
         await clear_workout_state(state, data['workout_id'])
+        chat.activate(user_id)
         await callback.message.answer('Тренировка и все её подходы удалены.', reply_markup=main_menu)
-        await show_training(callback.message, state, user_id)
+        await chat.cleanup(callback.bot, user_id, f'workout:{data["workout_id"]}')
     await callback.answer()
 
 

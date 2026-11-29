@@ -1,3 +1,5 @@
+# Читаемые даты, числа и карточки по фактам, без изменения истории.
+# Здесь же группировка соседних подходов и деление длинного HTML на сообщения.
 """Pure formatting of recorded workout facts; no storage or parser changes."""
 import re
 from datetime import date, datetime, timezone

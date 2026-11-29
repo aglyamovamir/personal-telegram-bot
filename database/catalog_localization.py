@@ -1,3 +1,5 @@
+# Переводы и синонимы привязаны к стабильным ID каталога, не к истории человека.
+# Это справочные данные: число строк здесь не означает сложный алгоритм.
 """Reviewed display names keyed by existing catalog external IDs.
 
 This is presentation metadata, not a second exercise catalog: unknown IDs are
