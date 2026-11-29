@@ -7,6 +7,7 @@ import logging
 from collections import defaultdict, deque
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from database.analytics import assisted
 from threading import Lock
 from zoneinfo import ZoneInfo
 
@@ -38,6 +39,7 @@ def get_sheet(user_id, sheet_name=None):
         )
 
     client = gspread.authorize(creds)
+    client.set_timeout(15)
     spreadsheet = client.open_by_key(SPREADSHEET_ID)
 
     if sheet_name is None:
@@ -89,55 +91,180 @@ def format_daily_row(user_id, metrics):
 
 
 
+_daily_sync_lock = Lock()
+
+
+def _daily_number(value):
+    if value is None or value == '':
+        return ''
+    result = Decimal(str(value).replace(',', '.'))
+    if not result.is_finite():
+        raise ValueError('Некорректное число в дневных показателях.')
+    return int(result) if result == result.to_integral_value() else float(result)
+
+
+def _daily_date(value):
+    if isinstance(value, (int,float)):
+        return int(value)
+    if isinstance(value, str):
+        for pattern in ('%d.%m.%Y','%Y-%m-%d'):
+            try:
+                return to_sheets_date(datetime.strptime(value, pattern).date().isoformat())
+            except ValueError:
+                pass
+    return None
+
+
+def _daily_value(question, value, component=''):
+    if value is None:
+        return ''
+    if question['kind'] == 'nutrition':
+        return _daily_number(value.get(component))
+    if question['kind'] == 'time':
+        h, m = map(int, value.split(':'))
+        return (h*60+m)/1440
+    if question['kind'] == 'duration':
+        return value/1440
+    if question['kind'] in ('number','scale','boolean'):
+        return _daily_number(value)
+    return str(value)
+
+
+def _daily_columns(user_id, sheet, raw):
+    """Связь со столбцом хранится по ID вопроса: переименование сохраняет ответы."""
+    from database import db, metrics
+    from gspread.utils import rowcol_to_a1
+    if not metrics.available():
+        return []
+    headers = list(raw[0]) if raw else []
+    width = max(11, max((len(row) for row in raw), default=0))
+    with db._connection() as c:
+        definitions = metrics.rows(c, '''SELECT DISTINCT a.period,q.* FROM metric_answers a
+            JOIN metric_questions q ON q.id=a.question_id AND q.user_id=a.user_id WHERE a.user_id=? ORDER BY q.id,a.period''', (user_id,))
+        stored = metrics.rows(c, 'SELECT * FROM sheet_columns WHERE user_id=?', (user_id,))
+    width = max([width] + [r['column_index'] for r in stored])
+    columns = []
+    header_updates = []
+    mapping_updates = []
+    for q in definitions:
+        if metrics.BASE_PERIOD.get(q['code']) == q['period']:
+            continue  # Эти базовые ответы уже находятся в прежних A:K.
+        parts = ['calories','protein','fat','carbs'] if q['kind'] == 'nutrition' else ['']
+        for component in parts:
+            label = {'calories':'Калории','protein':'Белки','fat':'Жиры','carbs':'Углеводы'}.get(component,q['name'])
+            label += ' утром' if q['period'] == 'morning' else ' вечером'
+            source_label = label
+            saved = next((r for r in stored if r['period']==q['period'] and r['question_id']==q['id'] and r['component']==component),None)
+            if saved:
+                if saved['label'] == source_label:
+                    label = saved['header']  # Суффикс не меняем из-за переименования другого вопроса.
+                column = saved['column_index']
+                present = headers[column-1] if column <= len(headers) else ''
+                if present not in (saved['header'],label):
+                    matches = [i+1 for i,h in enumerate(headers) if h in (saved['header'],label)]
+                    if len(matches) == 1:
+                        column = matches[0]
+                    elif present or any(len(row)>=column and row[column-1] != '' for row in raw[1:]):
+                        raise ValueError('Столбцы Google Sheets изменены вручную; проверь заголовки перед экспортом.')
+            else:
+                width += 1
+                column = width
+            # Одинаковые названия собственных вопросов получают понятный суффикс.
+            base, suffix = label, 2
+            while any(h == label and i+1 != column for i,h in enumerate(headers)):
+                label = f'{base} ({suffix})'
+                suffix += 1
+            if not saved:
+                with db._connection(True) as c:
+                    c.execute('INSERT INTO sheet_columns VALUES (?,?,?,?,?,?,?)',
+                              (user_id,q['period'],q['id'],component,column,label,source_label))
+            old_header = headers[column-1] if column <= len(headers) else ''
+            if old_header != label:
+                header_updates.append({'range':rowcol_to_a1(1,column),'values':[[label]]})
+            while len(headers)<column:
+                headers.append('')
+            headers[column-1] = label
+            mapping_updates.append((column,label,source_label,user_id,q['period'],q['id'],component))
+            columns.append((q,component,column))
+    if len({col for _,_,col in columns}) != len(columns):
+        raise ValueError('Неоднозначное соответствие столбцов; экспорт остановлен.')
+    needed = max([11]+[col for _,_,col in columns])
+    if needed > sheet.col_count:
+        sheet.add_cols(needed-sheet.col_count)
+    if header_updates:
+        sheet.batch_update(header_updates,value_input_option='RAW')
+    with db._connection(True) as c:
+        c.executemany('''UPDATE sheet_columns SET column_index=?,header=?,label=?
+            WHERE user_id=? AND period=? AND question_id=? AND component=?''',mapping_updates)
+    return columns
+
+
 def sync_daily_metrics(user_id, date):
     if not export_enabled(user_id):
         return False
-    metrics = get_daily_metrics(user_id, date)
+    # Один процесс не должен одновременно выделить два столбца одному вопросу.
+    with _daily_sync_lock:
+        return _sync_daily_metrics(user_id, date)
 
-    if metrics is None:
-        print(f"No daily metrics found for {date}")
-        return
 
+def _sync_daily_metrics(user_id, date):
+    from database import metrics
+    from gspread.utils import rowcol_to_a1
+    legacy = get_daily_metrics(user_id, date)
+    values = {period: metrics.answers(user_id,date,period) for period in metrics.PERIODS} if metrics.available() else {}
     sheet = get_sheet(user_id)
-    row = format_daily_row(user_id, metrics)
-
-    all_values = sheet.get_all_values()
-
-    target_row = None
-
-    for row_number, sheet_row in enumerate(all_values[1:], start=2):
-        if sheet_row and sheet_row[0] == row[0]:
-            target_row = row_number
-            break
-
-    if target_row is None:
-        sheet.append_row(row)
-        print(f"Daily metrics added: {date}")
-    else:
-        sheet.update(
-            range_name=f"A{target_row}:K{target_row}",
-            values=[row]
-        )
-        print(f"Daily metrics updated: {date}")
-
-    # Сортировка по дате в формате YYYY-MM-DD
-    all_values = sheet.get_all_values()
-
-    data_rows = all_values[1:]
-
-    data_rows.sort(
-        key=lambda row: (
-            row[0][6:10] + "-" + row[0][3:5] + "-" + row[0][0:2]
-            if row and len(row[0]) == 10
-            else ""
-        )
-    )
-
-    if data_rows:
-        sheet.update(
-            range_name=f"A2:K{len(data_rows) + 1}",
-            values=data_rows
-        )
+    # Форматированное "67,50" нельзя отправлять обратно как RAW-строку.
+    raw = sheet.get_all_values(value_render_option='UNFORMATTED_VALUE')
+    columns = _daily_columns(user_id,sheet,raw)
+    if legacy is None and not any(values.values()):
+        return False  # Заголовки переименованы; строки без данных не создаём.
+    legacy = legacy or (date,)+(None,)*9
+    row = format_daily_row(user_id,legacy)
+    row[0] = to_sheets_date(date)
+    for i in (1,6):
+        if row[i] != '':
+            h,m = map(int,row[i].split(':'))
+            row[i] = (h*60+m)/1440
+    for i in (3,4):
+        if row[i] != '':
+            h,m = map(int,row[i].split(':'))
+            row[i] = (h*60+m)/1440
+    for i in (2,5,8,9,10):
+        row[i] = _daily_number(row[i])
+    matches = [i for i,r in enumerate(raw[1:],2) if r and _daily_date(r[0]) == row[0]]
+    target = matches[0] if matches else max(2,len(raw)+1)
+    if target > sheet.row_count:
+        sheet.add_rows(target-sheet.row_count)
+    # Обновляем только этот день и свои столбцы. Другие строки и формулы остаются.
+    updates = [{'range':f'A{target}:K{target}','values':[row]}]
+    formats = [
+        {'range':f'A{target}', 'format':{'numberFormat':{'type':'DATE','pattern':'dd.mm.yyyy'}}},
+        {'range':f'B{target}', 'format':{'numberFormat':{'type':'TIME','pattern':'[h]:mm'}}},
+        {'range':f'C{target}', 'format':{'numberFormat':{'type':'NUMBER','pattern':'0'}}},
+        {'range':f'D{target}:E{target}', 'format':{'numberFormat':{'type':'TIME','pattern':'hh:mm'}}},
+        {'range':f'F{target}', 'format':{'numberFormat':{'type':'NUMBER','pattern':'0'}}},
+        {'range':f'G{target}', 'format':{'numberFormat':{'type':'TIME','pattern':'[h]:mm'}}},
+        {'range':f'I{target}:K{target}', 'format':{'numberFormat':{'type':'NUMBER','pattern':'0'}}},
+    ]
+    for q,component,column in columns:
+        answers = values[q['period']]
+        if q['id'] not in answers:
+            continue
+        cell = rowcol_to_a1(target,column)
+        value = _daily_value(q,answers[q['id']],component)
+        updates.append({'range':cell,'values':[[value]]})
+        kind = q['kind']
+        if kind == 'text':
+            form = {'type':'TEXT'}
+        elif kind in ('time','duration'):
+            form = {'type':'TIME','pattern':'hh:mm' if kind=='time' else '[h]:mm'}
+        else:
+            form = {'type':'NUMBER','pattern':'0' if kind in ('boolean','scale') else '0.00'}
+        formats.append({'range':cell,'format':{'numberFormat':form}})
+    # Один пакет данных вместо отдельного сетевого запроса для каждого показателя.
+    sheet.batch_update(updates,value_input_option='RAW')
+    sheet.batch_format(formats)
+    return True
 
 
 
@@ -189,7 +316,7 @@ def _sync_workout(user_id, workout_id):
     total_volume = sum(
         row[5] * row[6]
         for row in sets
-        if row[4] == 0
+        if row[4] == 0 and not assisted(row[1])
     )
 
     # ==========================================
@@ -376,7 +503,7 @@ def _sync_workout(user_id, workout_id):
             reps
         ) = set_row
 
-        volume = weight * reps
+        volume = 0 if assisted(exercise_id) else weight * reps
 
         canonical_exercise_name = exercise_name
 

@@ -2,6 +2,7 @@
 # Тексты — в program_editor_views; проверка и запись программы — в database.
 """Autosaved owned program editor; transient search/new names live in the FSM."""
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 import sqlite3
 
@@ -11,9 +12,11 @@ from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.types import FSInputFile
 
 from database import db, programs, catalog
+from database import analytics as facts
 from handlers import program_editor_views as views
 from keyboards.program_editor import editor_keyboard
 from states.program_editor import ProgramEditor
+from states.program_editor import WeeklyGoalState
 from workouts.plan_parser import parse_plan
 
 router = Router()
@@ -65,11 +68,18 @@ async def show_list(message, state, user_id, editor=None, *, archived=False, pag
     editor = clean_editor() if editor is None else editor
     editor['archived'] = archived
     text, rows = views.list_view(programs.list_programs(user_id, archived=archived), page, archived)
+    from database.metrics import available
+    import chat
+    first_goal_hint = available() and not archived and not chat.card(user_id,'goal-hint')
+    if first_goal_hint:
+        text += '\nНедельная цель: сколько тренировок хочешь проводить за неделю? Настроить можно кнопкой ниже.'
     pending = (await state.get_data()).get('unsaved_program_change')
     if pending:
         editor['rejected_change'] = pending
         rows.insert(-2, [views.button('Посмотреть мой ввод', 'rejected_preview', 0)])
     await render(message, state, editor, text, rows)
+    if first_goal_hint:
+        chat.save_card(user_id,'goal-hint',message.chat.id,[])
 
 
 async def show_program(message, state, editor, page=0):
@@ -287,6 +297,7 @@ async def editor_callback(callback, state, user_id: int):
         await callback.answer('Кнопка устарела. Откройте раздел «Тренировка» заново.', show_alert=True)
         return
     editor = deepcopy(editor)
+    editor['priorities'] = facts.priority_ids(user_id)
     editor['token'] = None
     await state.update_data(editor=editor)
     try:
@@ -309,7 +320,15 @@ async def editor_callback(callback, state, user_id: int):
 
 
 async def dispatch_action(message, state, user_id, editor, action, args):
-    if action == 'list' or action in ('leave', 'discard'):
+    if action == 'weekly_goal':
+        await ask_weekly_goal(message, state, user_id)
+    elif action == 'priority':
+        day, index = args
+        external = editor['draft']['days'][day]['exercises'][index]['exercise_id']
+        facts.toggle_priority(user_id, external)
+        editor['priorities'] = facts.priority_ids(user_id)
+        await show_exercise(message, state, editor, day, index)
+    elif action == 'list' or action in ('leave', 'discard'):
         await show_list(message, state, user_id, archived=args[0] if action == 'list' else False,
                         page=args[1] if action == 'list' else 0)
     elif action == 'close':
@@ -493,3 +512,28 @@ async def editor_text(message, state, user_id: int):
 @router.message(ProgramEditor.screen)
 async def editor_screen_text(message):
     await message.answer('Выберите действие кнопкой. «Назад» возвращает на предыдущий экран, «Закрыть редактор» открывает раздел «Тренировка».')
+
+
+async def ask_weekly_goal(message, state, user_id):
+    if not await guard(message, state, user_id):
+        return
+    progress = facts.weekly_progress(user_id)
+    text = 'Сколько тренировок хочешь проводить за неделю?\nЦель общая для всех программ. Неделя: понедельник–воскресенье.'
+    if progress:
+        text += f'\nСейчас: {progress["count"]}/{progress["target"]}. Изменение начнёт действовать со следующего понедельника.'
+    await state.set_state(WeeklyGoalState.target)
+    await message.answer(text)
+
+
+@router.message(WeeklyGoalState.target, F.text, ~F.text.startswith('/'))
+async def weekly_goal_input(message, state, user_id: int):
+    try:
+        target = int(message.text.strip())
+        effective = facts.set_weekly_goal(user_id, target)
+    except ValueError:
+        await message.answer('Введи целое положительное количество тренировок.')
+        return
+    await state.set_state(None)
+    label = date.fromisoformat(effective).strftime('%d.%m.%Y')
+    await message.answer(f'Цель: {target} тренировок за неделю. Действует с {label}.')
+    await show_list(message, state, user_id)

@@ -23,6 +23,13 @@ async def send_reminder(bot, user_id, period):
         return
     text = ('🌅 Доброе утро! Начать опрос: /morning'
             if period == 'morning' else '🌙 Вечерний опрос: /evening')
+    from database import metrics
+    from database.db import user_today
+    if metrics.available():
+        if not metrics.questions(user_id, period) or metrics.is_complete(user_id, user_today(user_id), period):
+            return
+        if metrics.answers(user_id, user_today(user_id), period):
+            text = 'Продолжить утренний опрос: /morning' if period == 'morning' else 'Продолжить вечерний опрос: /evening'
     try:
         await bot.send_message(user['private_chat_id'], text)
     except TelegramForbiddenError:

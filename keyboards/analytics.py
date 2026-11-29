@@ -11,7 +11,7 @@ def keyboard(rows):
 
 def menu():
     return keyboard([
-        [('Разбор последней тренировки', 'an:days:r:0')],
+        [('История тренировок', 'an:history')],
         [('Прогресс по тренировкам', 'an:days:d:0')],
         [('Прогресс по упражнениям', 'an:list:0')],
         [('Главное меню', 'an:home')]])
@@ -39,7 +39,7 @@ def day_choices(groups, mode, page=0):
 def report_controls(current):
     # Exactly two buttons on the detailed report.
     return keyboard([[(f"График тренировок {current['name'][:60]}", f"an:day:{current['id']}:0")],
-                     [('Назад', 'an:days:r:0')]])
+                      [('Скрыть разбор', f"an:hide:{current['id']}")]])
 
 
 def exercise_choices(items, page=0, *, filtered=False):

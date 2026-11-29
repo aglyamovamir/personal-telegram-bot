@@ -42,12 +42,13 @@ def _connection(write=False):
         c.close()
 
 
-def init_db():
-    """Validate existing v4 schema; never create or migrate data on startup."""
+def init_db(required_version=4):
+    """Проверяет готовую схему; миграции и резервные копии выполняются отдельно."""
     try:
         with _connection() as c:
-            if c.execute('SELECT version FROM schema_migrations ORDER BY version').fetchall() != [(1,), (2,), (3,), (4,)]:
-                raise RuntimeError('Требуется схема v4. Явно выполните миграции v1–v4 после проверки на копии.')
+            versions = c.execute('SELECT version FROM schema_migrations ORDER BY version').fetchall()
+            if versions not in ([(1,), (2,), (3,), (4,)], [(1,), (2,), (3,), (4,), (5,)]) or (required_version == 5 and versions[-1][0] != 5):
+                raise RuntimeError(f'Требуется схема v{required_version}. Выполните явную миграцию после проверки на копии.')
             required = {
                 'users': {'id', 'telegram_user_id', 'private_chat_id', 'timezone', 'created_at'},
                 'workouts': {'id', 'workout_type', 'started_at', 'finished_at', 'user_id'},
@@ -62,10 +63,22 @@ def init_db():
                 'workout_set_occurrences': {'set_id', 'workout_id', 'exercise_position'},
                 'program_imports': {'user_id', 'source', 'program_id'},
             }
+            if versions[-1][0] == 5:
+                required.update({
+                    'metric_questions': {'id','user_id','code','name','prompt','kind','unit','minimum','maximum','builtin','required'},
+                    'metric_lists': {'user_id','period','question_id','position'},
+                    'metric_answers': {'user_id','date','period','question_id','value','missing'},
+                    'metric_runs': {'id','user_id','date','period','questions','completed'},
+                    'weekly_goals': {'user_id','week','target'},
+                    'exercise_priorities': {'user_id','exercise_id'},
+                    'chat_messages': {'user_id','scope','chat_id','message_id','sent_at'},
+                    'ui_cards': {'user_id','name','chat_id','message_ids','complete'},
+                    'sheet_columns': {'user_id','period','question_id','component','column_index','header','label'},
+                })
             for table, columns in required.items():
                 info = c.execute(f'PRAGMA table_info("{table}")').fetchall()
                 if not columns <= {r[1] for r in info}:
-                    raise RuntimeError(f'Неполная схема v1: {table}')
+                    raise RuntimeError(f'Неполная схема: {table}')
                 if table in ('workouts', 'daily_metrics') and not next(r[3] for r in info if r[1] == 'user_id'):
                     raise RuntimeError(f'user_id должен быть обязательным: {table}')
             unique = []
@@ -93,6 +106,13 @@ def init_db():
                 ('workout_set_occurrences', 'set_id', 'workout_sets', 'id'),
                 ('workout_set_occurrences', 'workout_id', 'workout_sessions', 'workout_id'),
             ]
+            if versions[-1][0] == 5:
+                foreign_keys += [(table,'user_id','users','id') for table in
+                                 ('metric_questions','metric_runs','weekly_goals','exercise_priorities','chat_messages','ui_cards')]
+                foreign_keys += [(table,'user_id','metric_questions','user_id') for table in
+                                 ('metric_lists','metric_answers','sheet_columns')]
+                foreign_keys += [(table,'question_id','metric_questions','id') for table in
+                                 ('metric_lists','metric_answers','sheet_columns')]
             for table, column, target, target_column in foreign_keys:
                 if not any(r[2] == target and r[3] == column and r[4] == target_column for r in c.execute(f'PRAGMA foreign_key_list("{table}")')):
                     raise RuntimeError(f'Нет внешнего ключа: {table}.{column}')
@@ -372,6 +392,8 @@ def _save_metrics(user_id, date, values):
         assignments = ','.join(f'{field}=excluded.{field}' for field in fields)
         marks = ','.join('?' for _ in fields)
         c.execute(f'INSERT INTO daily_metrics(user_id,date,{columns},created_at,updated_at) VALUES (?,?,{marks},?,?) ON CONFLICT(user_id,date) DO UPDATE SET {assignments},updated_at=excluded.updated_at', (user_id, date, *values.values(), now, now))
+        from database.metrics import sync_legacy_values
+        sync_legacy_values(c, user_id, date, values)
 
 
 def save_morning_metrics(user_id, date, sleep_start, wake_time, sleep_duration_minutes, sleep_score):
@@ -393,7 +415,11 @@ def update_daily_metric(user_id, date, field, value):
     if field not in METRIC_FIELDS:
         raise ValueError('Недопустимое поле')
     with _connection(True) as c:
-        return c.execute(f'UPDATE daily_metrics SET {field}=?,updated_at=? WHERE user_id=? AND date=?', (value, _now(c, user_id), user_id, date)).rowcount > 0
+        updated = c.execute(f'UPDATE daily_metrics SET {field}=?,updated_at=? WHERE user_id=? AND date=?', (value, _now(c, user_id), user_id, date)).rowcount > 0
+        if updated:
+            from database.metrics import sync_legacy_values
+            sync_legacy_values(c, user_id, date, {field: value})
+        return updated
 
 
 def has_workout_on_date(user_id, date):

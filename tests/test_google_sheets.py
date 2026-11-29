@@ -43,11 +43,15 @@ class MemorySheetsClient(HTTPClient):
     def values_update(self, spreadsheet_id, range_name, params=None, body=None):
         self.writes.append(('update', range_name, copy.deepcopy(params), copy.deepcopy(body)))
         title = self.title(range_name)
-        first = a1_range_to_grid_range(range_name.split('!')[1])['startRowIndex']
+        grid = a1_range_to_grid_range(range_name.split('!')[1])
+        first, column = grid.get('startRowIndex',0), grid.get('startColumnIndex',0)
         for offset, row in enumerate(body['values']):
             while len(self.rows[title]) <= first + offset:
                 self.rows[title].append([])
-            self.rows[title][first + offset] = list(row)
+            target = self.rows[title][first+offset]
+            while len(target)<column+len(row):
+                target.append('')
+            target[column:column+len(row)] = list(row)
         return {}
 
     def values_append(self, spreadsheet_id, range_name, params, body):

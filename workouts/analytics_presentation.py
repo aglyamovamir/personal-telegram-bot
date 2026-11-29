@@ -67,11 +67,13 @@ def comparison(current, previous, *, short=False):
         if not a['sets']:
             lines.append('Рабочие подходы не записаны.')
             continue
-        lines.append('Максимальный записанный рабочий вес: ' +
+        weight_title = 'Помощь тренажёра: ' if after.get('assistance') else 'Максимальный записанный рабочий вес: '
+        reps_title = 'Повторения при этой помощи' if after.get('assistance') else 'Повторения на максимальном весе'
+        lines.append(weight_title +
                      (n(b['maximum']) + ' → ' if b else '') + n(a['maximum']) + ' кг')
         if b and not short:
-            lines.append('Повторения на максимальном весе — было: ' + ' / '.join(map(n, b['maximum_reps'])))
-        lines.append('Повторения на максимальном весе' + (' — стало: ' if b else ': ') + ' / '.join(map(n, a['maximum_reps'])))
+            lines.append(reps_title + ' — было: ' + ' / '.join(map(n, b['maximum_reps'])))
+        lines.append(reps_title + (' — стало: ' if b else ': ') + ' / '.join(map(n, a['maximum_reps'])))
         if not short:
             lines += [f"Рабочих подходов: " + (f"{b['sets']} → " if b else '') + str(a['sets']),
                       'Объём: ' + (n(b['volume']) + ' → ' if b else '') + n(a['volume']) + ' кг·повт.']
@@ -85,12 +87,88 @@ def exercise_summary(exercise, records):
         return '\n'.join(lines + ['За выбранный период записей нет.'])
     dated = [r for r in records if r['date']]
     first, last = (dated[-1], dated[0]) if dated else (records[-1], records[0])
+    assistance = weight_label(exercise) == 'Помощь тренажёра'
+    choose = min if assistance else max
+    best = choose(r['metrics']['maximum'] for r in records)
+    best_title = 'Минимальная помощь за период' if assistance else 'Максимальный записанный вес за период'
     lines += [f'Тренировок: {len(records)}',
               f"Первая запись: {n(first['metrics']['maximum'])} кг · {format_date(first['started_at'], first['timezone'])}",
               f"Последняя: {n(last['metrics']['maximum'])} кг · {format_date(last['started_at'], last['timezone'])}",
               'Повторения на этом весе: ' + ' / '.join(map(n, last['metrics']['maximum_reps'])),
-              f"Максимальный записанный вес за период: {n(max(r['metrics']['maximum'] for r in records))} кг",
+              f"{best_title}: {n(best)} кг",
               'Нулевое дополнительное отягощение не означает отсутствие выполненной работы.']
     if len(dated) != len(records):
         lines.append('Записи без достоверной даты не нанесены на график.')
+    return '\n'.join(lines)
+
+
+def achievement_line(item):
+    weight, reps = n(item['weight']), n(item['reps'])
+    name = escape(item['name'])
+    if item['kind'] == 'assistance':
+        value = f'помощь {weight} кг × {reps}'
+    elif item['weight'] == 0:
+        value = f'{reps} повт.'
+    else:
+        value = f'{weight} кг × {reps}'
+    if item['kind'] == 'reps':
+        value += f' (+{n(item["reps"] - item["before"])} повт.)'
+    return f'🏆 {name} — <b>{value}</b>'
+
+
+def completion(current, previous, records, weekly):
+    """Текст строится по фактам; здесь нет Telegram, SQL и генерации ИИ."""
+    m = current['metrics']
+    if not m['sets']:
+        return 'Тренировка сохранена. Рабочие подходы не записаны.'
+    field = 'volume' if m['volume'] > 0 else 'reps'
+    before = previous['metrics'][field] if previous else None
+    change = (m[field] - before) * 100 / before if before else None
+    kinds = {item['kind'] for item in records}
+    reached = weekly and weekly['reached']
+    if kinds & {'weight','assistance'}:
+        opening = 'Братка, поздравляю с новым весом! 🔥'
+    elif 'reps' in kinds:
+        opening = 'Братка, побил свой рекорд повторений! 🔥'
+    elif reached:
+        opening = 'Братка, план на неделю закрыт! 🔥'
+    elif change is None:
+        opening = 'Братка, начало положено! 💪'
+    elif change > 1:
+        opening = 'Братка, сегодня сделал больше! 💪'
+    elif change < -1:
+        opening = 'Братка, сегодня меньше — бывает. Одна тренировка не определяет твой прогресс, продолжаем 🤝'
+    else:
+        opening = 'Братка, стабильность — залог успеха, продолжай!'
+    lines = ['<b>' + opening + '</b>']
+    lines += [achievement_line(item) for item in records]
+    label = 'Объём' if field == 'volume' else 'Повторения'
+    if change is None:
+        unit = 'кг·повт.' if field == 'volume' else 'повт.'
+        lines.append(f'📊 {label} {n(m[field])} {unit} — пока без сравнения')
+    else:
+        sign = '📈' if change > 0 else '📉' if change < 0 else '➖'
+        percentage = f'{change:+.1f}%'.replace('.', ',') if change else '0%'
+        line = f'{sign} {label} <b>{percentage}</b>'
+        if change < -1 and reached and not records:
+            line += ' — одна тренировка не определяет прогресс 🤝'
+        lines.append(line)
+    if weekly:
+        count, target, streak = weekly['count'], weekly['target'], weekly['streak']
+        text = f'🎯 <b>{count}/{target}'
+        if count > target:
+            text += ' — уже сверх плана!'
+        elif count >= target:
+            if streak == 3:
+                text += ' — план закрыт третью неделю подряд!'
+            elif streak == 2:
+                text += ' — план закрыт вторую неделю подряд!'
+            elif streak > 3:
+                ending = 'неделя' if streak % 10 == 1 and streak % 100 != 11 else 'недели' if streak % 10 in (2,3,4) and streak % 100 not in (12,13,14) else 'недель'
+                text += f' — план закрыт. Уже {streak} {ending} подряд!'
+            else:
+                text += ' — план закрыт!'
+        else:
+            text += ' за неделю'
+        lines.append(text + '</b>')
     return '\n'.join(lines)

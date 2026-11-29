@@ -3,6 +3,10 @@
 from aiogram.fsm.state import State, StatesGroup
 
 
+class WeeklyGoalState(StatesGroup):
+    target = State()
+
+
 class ProgramEditor(StatesGroup):
     screen = State()
     text = State()

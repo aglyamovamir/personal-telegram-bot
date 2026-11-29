@@ -12,9 +12,6 @@ main_menu = ReplyKeyboardMarkup(
         [
             KeyboardButton(text="🏋️ Тренировка"),
             KeyboardButton(text="📊 Аналитика")
-        ],
-        [
-            KeyboardButton(text="📚 История")
         ]
     ],
     resize_keyboard=True,

@@ -44,7 +44,7 @@ class ReleaseHotfixTests(EditorTestCase):
         await self.send(111, 'Extra')
         self.assertEqual((await self.draft())['draft']['name'], 'Extra')
         await self.send(111, '📚 История')
-        self.assertIn('Какую тренировку', self.texts()[-1])
+        self.assertIn('Завершённых тренировок пока нет', self.texts()[-1])
         self.assertEqual((await self.draft())['draft']['name'], 'Extra')
         self.assertEqual(db.get_workout_sets(self.uid, wid), before)
 
@@ -58,7 +58,7 @@ class ReleaseHotfixTests(EditorTestCase):
         finished = db.get_workout(self.uid, wid)[3]
         self.assertIsNotNone(finished)
         self.assertEqual(db.get_workout_sets(self.uid, wid), before)
-        self.assertIn('Выберите тренировочный день', self.texts()[-1])
+        self.assertTrue(any('Подробный разбор' in str(getattr(r,'reply_markup','')) for r in self.session.requests))
         await self.click(111, f'legacyfinish:{wid}')
         self.assertEqual(db.get_workout(self.uid, wid)[3], finished)
         await self.click(111, 'workout_A')
@@ -164,6 +164,7 @@ class ReleaseHotfixTests(EditorTestCase):
         await self.click(111, 'hday:' + group['key'])
         actual_cards = [r for r in self.session.requests if isinstance(r, SendMessage) and r.chat_id == 111]
         self.assertEqual(len(actual_cards), 1)
-        self.assertIsNone(actual_cards[0].reply_markup)
+        self.assertIn('Предыдущая', str(actual_cards[0].reply_markup))
+        self.assertIn('Другая дата', str(actual_cards[0].reply_markup))
         self.assertTrue(any('Latest by date' in t for t in self.texts()))
         self.assertFalse(any('Wrong by ID' in t for t in self.texts()))

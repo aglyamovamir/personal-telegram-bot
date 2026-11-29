@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from aiogram import Bot, Dispatcher
+from aiogram.types import BotCommand
+from chat import CaptureMessages
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
 from access import PrivateAccessMiddleware, allowed_telegram_ids
@@ -22,9 +24,18 @@ from scheduler import scheduler, schedule_all_notifications
 
 
 async def main():
-    init_db()  # Проверяет готовую базу; миграции запускаются отдельно.
+    init_db(required_version=5)  # Миграцию с резервной копией запускают отдельно.
     allowed_telegram_ids()  # Ошибочная политика доступа останавливает запуск.
     bot = Bot(token=os.environ['BOT_TOKEN'])
+    bot.session.middleware(CaptureMessages())
+    await bot.set_my_commands([
+        BotCommand(command='metrics', description='Мои показатели'),
+        BotCommand(command='programs', description='Мои программы'),
+        BotCommand(command='change_time', description='Время напоминаний'),
+        BotCommand(command='instructions', description='Инструкция'),
+        BotCommand(command='help', description='Как записывать подходы'),
+        BotCommand(command='resume', description='Продолжить тренировку'),
+    ])
     dp = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
     dp.message.outer_middleware(PrivateAccessMiddleware())
     dp.callback_query.outer_middleware(PrivateAccessMiddleware())

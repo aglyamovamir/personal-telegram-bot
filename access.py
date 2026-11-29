@@ -54,18 +54,41 @@ class PrivateAccessMiddleware(BaseMiddleware):
         starts_dialog = (text.split('@')[0].split(' ')[0] in {
             '/morning', '/evening', '/change_time', '/edit_day'
         } or text in {'🌅 Утро', '🌙 Вечер'})
-        if not callback and starts_dialog and (current or get_active_workout(user['id'])):
+        survey = text.split('@')[0].split(' ')[0] in {'/morning','/evening'} or text in {'🌅 Утро','🌙 Вечер'}
+        can_pause = survey and (current is None or current.startswith('WorkoutState:') or current.startswith('DailySurveyState:'))
+        if not callback and starts_dialog and (current or get_active_workout(user['id'])) and not can_pause:
             await message.answer('Сначала закончите текущий ввод. Для тренировки: /exit или /cancel.')
             return
         # Unknown commands and menu texts should never be parsed as numeric input.
-        known_commands = {'/start', '/help', '/today', '/analytics', '/cancel', '/exit', '/resume', '/programs'}
+        known_commands = {'/start', '/help', '/today', '/analytics', '/cancel', '/exit', '/resume', '/programs', '/metrics', '/instructions'}
         if current and not callback and text.startswith('/') and not starts_dialog:
             command = text.split()[0].split('@')[0]
             if command not in known_commands:
                 await message.answer('Команда недоступна во время текущего ввода.')
                 return
+        import chat
+        token = chat.activate(user['id'])
+        if state and current:
+            saved = await state.get_data()
+            scope = None
+            if current.startswith('WorkoutState:') and saved.get('workout_id'):
+                menu_texts = {'🌅 Утро','🌙 Вечер','🏋️ Тренировка','📊 Аналитика','Мои программы','🗂 Мои программы'}
+                workout_controls = ('postpone:','finish:','fix:','endfix:','deleteworkout:','keepworkout:')
+                is_control = callback and (event.data or '').startswith(workout_controls)
+                is_input = not callback and (text in {'/exit','/cancel'} or not text.startswith('/'))
+                if is_control or (is_input and text not in menu_texts):
+                    scope = f'workout:{saved["workout_id"]}'
+            elif current == 'DailySurveyState:answer' and saved.get('metric_run'):
+                if not callback and not text.startswith('/') and text not in {'🌅 Утро','🌙 Вечер','🏋️ Тренировка','📊 Аналитика'}:
+                    scope = f'daily:{saved["metric_run"]}'
+            if scope:
+                chat.activate(user['id'], scope)
+                if not callback:
+                    chat.remember(user['id'], scope, message)
         try:
             return await handler(event, data)
         except WorkoutAccessError as error:
             # Identical error for nonexistent, foreign, and closed workouts.
             await event.answer(str(error))
+        finally:
+            chat.reset(token)

@@ -214,7 +214,7 @@ class AnalyticsHandlerTests(TelegramTestCase):
         await self.click(111, f'an:report:{wid}')
         message = next(r for r in reversed(self.session.requests) if isinstance(r, SendMessage))
         buttons = [b.text for row in message.reply_markup.inline_keyboard for b in row]
-        self.assertEqual(buttons, ['График тренировок A', 'Назад'])
+        self.assertEqual(buttons, ['График тренировок A', 'Скрыть разбор'])
         self.session.requests.clear()
         await self.click(222, f'an:report:{wid}')
         self.assertNotIn('Personal recorded exercise', self.texts())
@@ -255,7 +255,8 @@ class AnalyticsHandlerTests(TelegramTestCase):
         from handlers.analytics import send_completion_report
         with patch('handlers.analytics.render_chart', side_effect=RuntimeError('chart failed')):
             await send_completion_report(self.message(111).as_(self.bot), self.uid, wid)
-        self.assertIn('Рабочих подходов: 1', self.texts())
+        self.assertIn('Объём 400 кг·повт.', self.texts())
+        self.assertIn('Подробный разбор', str(self.session.requests[-1].reply_markup))
         self.assertIsNotNone(db.get_workout(self.uid, wid)[3])
 
     async def test_empty_stale_malformed_callbacks_and_invalid_period(self):
