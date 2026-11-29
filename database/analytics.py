@@ -1,3 +1,5 @@
+# Расчёты только по завершённым тренировкам выбранного владельца.
+# Вес учитывается как записан: без удвоения гантелей и добавления массы тела.
 """Read-only, owner-scoped analysis of completed facts. No migrations or caches."""
 from calendar import monthrange
 from collections import Counter

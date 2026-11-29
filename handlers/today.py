@@ -1,3 +1,5 @@
+# Совместимость со старой командой /today: открывает нынешнюю аналитику.
+# Короткий переход сохраняет привычную команду пользователя.
 """Compatibility alias: /today now opens workout analytics."""
 from aiogram import Router
 from aiogram.filters import Command

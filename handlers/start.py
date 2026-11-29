@@ -1,3 +1,5 @@
+# Telegram-сценарии тренировки и истории: команды, кнопки, ввод и показ результата.
+# Сохранение и правила переходов — в database/sessions.py и database/db.py.
 from uuid import uuid4
 import sqlite3
 
@@ -56,6 +58,13 @@ def format_exercise_sets(sets):
         text += f"{label}: {presentation.format_number(weight)} кг × {presentation.format_number(reps)}{count_text}\n"
 
     return text
+
+
+async def after_workout_finished(message, state, user_id, workout_id):
+    # Завершение уже записано в SQLite. Теперь убираем ввод, выгружаем и показываем итог.
+    await clear_workout_state(state, workout_id)
+    safe_sync_workout(user_id, workout_id)
+    await send_completion_report(message, user_id, workout_id)
 
 
 async def show_session(message, state, user_id, session, *, initial=False):
@@ -228,9 +237,7 @@ async def unfinished_workout_action(callback, state, user_id: int):
             await ask_delete_workout(callback.message, state, user_id, workout_id, origin='card')
         elif action == 'finish':
             sessions.finish_unfinished_workout(user_id, workout_id, card['fingerprint'])
-            await clear_workout_state(state, workout_id)
-            safe_sync_workout(user_id, workout_id)
-            await send_completion_report(callback.message, user_id, workout_id)
+            await after_workout_finished(callback.message, state, user_id, workout_id)
             await show_training(callback.message, state, user_id)
     except db.WorkoutAccessError as error:
         await callback.message.answer(str(error))
@@ -265,9 +272,7 @@ async def finish_legacy_workout(callback, state, user_id: int):
         await callback.answer('Кнопка устарела.')
         return
     db.finish_legacy_workout(user_id, wid)
-    await clear_workout_state(state, wid)
-    safe_sync_workout(user_id, wid)
-    await send_completion_report(callback.message, user_id, wid)
+    await after_workout_finished(callback.message, state, user_id, wid)
     await show_training(callback.message, state, user_id)
     await callback.answer()
 
@@ -406,9 +411,7 @@ async def finish_workout_button(callback: CallbackQuery, state, user_id: int):
             await callback.answer('Тренировка изменилась. Откройте /resume.', show_alert=True)
             return
         sessions.finish_unfinished_workout(user_id, session['workout_id'], details['fingerprint'])
-        await clear_workout_state(state, session['workout_id'])
-        safe_sync_workout(user_id, session['workout_id'])
-        await send_completion_report(callback.message, user_id, session['workout_id'])
+        await after_workout_finished(callback.message, state, user_id, session['workout_id'])
         await show_training(callback.message, state, user_id)
         await callback.answer()
 
@@ -455,9 +458,7 @@ async def exit_current_workout(message: Message, state, user_id: int):
         return
     details = sessions.get_unfinished_workout(user_id, active[0])
     sessions.finish_unfinished_workout(user_id, active[0], details['fingerprint'])
-    await clear_workout_state(state, active[0])
-    safe_sync_workout(user_id, active[0])
-    await send_completion_report(message, user_id, active[0])
+    await after_workout_finished(message, state, user_id, active[0])
     await show_training(message, state, user_id)
 
 
@@ -564,9 +565,7 @@ async def process_exercise_input(message: Message, state, user_id: int):
     for chunk in presentation.html_chunks(confirmation):
         await message.answer(chunk, parse_mode='HTML')
     if result is None:
-        await clear_workout_state(state, data['workout_id'])
-        safe_sync_workout(user_id, data['workout_id'])
-        await send_completion_report(message, user_id, data['workout_id'])
+        await after_workout_finished(message, state, user_id, data['workout_id'])
     else:
         await show_session(message, state, user_id, result)
 

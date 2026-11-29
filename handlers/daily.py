@@ -1,3 +1,5 @@
+# Диалоги утренних / вечерних метрик, смены времени и редактирования дневника.
+# FSM хранит временный ввод; законченный ответ записывается в SQLite до экспорта.
 from datetime import datetime
 
 from aiogram import Router
@@ -26,6 +28,23 @@ from scheduler import reschedule_notifications
 
 router = Router()
 
+
+def parse_clock_time(value):
+    # Время на часах: 24:00 уже недопустимо.
+    hour, minute = map(int, value.split(":"))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError
+    return hour, minute
+
+
+def parse_duration_minutes(value):
+    # Длительность может быть больше суток; храним её целым числом минут.
+    hour, minute = map(int, value.split(":"))
+    if hour < 0 or not 0 <= minute <= 59:
+        raise ValueError
+    return hour * 60 + minute
+
+
 def configure_scheduler(bot):
     global _scheduler_bot
     _scheduler_bot = bot
@@ -49,11 +68,7 @@ async def morning_sleep_start(message: Message, state: FSMContext):
     value = (message.text or "").strip()
 
     try:
-        hour, minute = map(int, value.split(":"))
-
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError
-
+        parse_clock_time(value)
     except (ValueError, AttributeError):
         await message.answer(
             "Не понял время.\n"
@@ -75,11 +90,7 @@ async def morning_wake_time(message: Message, state: FSMContext):
     value = (message.text or "").strip()
 
     try:
-        hour, minute = map(int, value.split(":"))
-
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError
-
+        parse_clock_time(value)
     except (ValueError, AttributeError):
         await message.answer(
             "Не понял время.\n"
@@ -101,19 +112,13 @@ async def morning_sleep_duration(message: Message, state: FSMContext):
     value = (message.text or "").strip()
 
     try:
-        hour, minute = map(int, value.split(":"))
-
-        if hour < 0 or minute < 0 or minute > 59:
-            raise ValueError
-
+        sleep_duration_minutes = parse_duration_minutes(value)
     except (ValueError, AttributeError):
         await message.answer(
             "Не понял продолжительность сна.\n"
             "Введи в формате ЧЧ:ММ, например: 7:42"
         )
         return
-
-    sleep_duration_minutes = hour * 60 + minute
 
     await state.update_data(
         sleep_duration_minutes=sleep_duration_minutes
@@ -287,19 +292,13 @@ async def evening_screen_time(message: Message, state: FSMContext, user_id: int)
     value = (message.text or "").strip()
 
     try:
-        hour, minute = map(int, value.split(":"))
-
-        if hour < 0 or minute < 0 or minute > 59:
-            raise ValueError
-
+        screen_time_minutes = parse_duration_minutes(value)
     except (ValueError, AttributeError):
         await message.answer(
             "Не понял экранное время.\n"
             "Введи в формате ЧЧ:ММ, например: 5:12"
         )
         return
-
-    screen_time_minutes = hour * 60 + minute
 
     data = await state.get_data()
 
@@ -356,9 +355,7 @@ async def schedule_morning_time(message: Message, state: FSMContext):
     value = (message.text or "").strip()
 
     try:
-        hour, minute = map(int, value.split(":"))
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError
+        parse_clock_time(value)
     except (ValueError, AttributeError):
         await message.answer(
             "Не понял время.\n"
@@ -380,9 +377,7 @@ async def schedule_evening_time(message: Message, state: FSMContext, user_id: in
     value = (message.text or "").strip()
 
     try:
-        hour, minute = map(int, value.split(":"))
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError
+        parse_clock_time(value)
     except (ValueError, AttributeError):
         await message.answer(
             "Не понял время.\n"
@@ -467,10 +462,6 @@ async def edit_day_date(message: Message, state: FSMContext, user_id: int):
             display_value = "Не заполнено"
         elif i in (3, 9):
             display_value = f"{value // 60}:{value % 60:02d}"
-        elif i in (4, 5, 6, 7):
-            display_value = str(value)
-        elif i == 8:
-            display_value = str(value)
         else:
             display_value = str(value)
 
@@ -528,20 +519,11 @@ async def edit_day_value(message: Message, state: FSMContext, user_id: int):
 
     try:
         if field in ("sleep_start", "wake_time"):
-            hour, minute = map(int, value.split(":"))
-
-            if not (0 <= hour <= 23 and 0 <= minute <= 59):
-                raise ValueError
-
+            hour, minute = parse_clock_time(value)
             new_value = f"{hour:02d}:{minute:02d}"
 
         elif field in ("sleep_duration_minutes", "screen_time_minutes"):
-            hour, minute = map(int, value.split(":"))
-
-            if hour < 0 or not (0 <= minute <= 59):
-                raise ValueError
-
-            new_value = hour * 60 + minute
+            new_value = parse_duration_minutes(value)
 
         else:
             new_value = int(value)

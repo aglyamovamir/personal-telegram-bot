@@ -1,3 +1,5 @@
+# Проверка доступа перед каждым сообщением и нажатием кнопки.
+# Обработчики получают внутренний user_id для работы только с его данными.
 """Private-chat access with explicitly enabled public registration."""
 import os
 
@@ -30,7 +32,7 @@ class PrivateAccessMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         callback = isinstance(event, CallbackQuery)
         message = event.message if callback else event
-        sender = event.from_user  # Never callback.message.from_user (the bot).
+        sender = event.from_user  # Автор сообщения с кнопкой — бот, а нажал человек.
         if (not isinstance(message, Message) or not sender or sender.is_bot
                 or message.chat.type != 'private' or message.chat.id != sender.id):
             if callback:
@@ -42,6 +44,7 @@ class PrivateAccessMiddleware(BaseMiddleware):
             await event.answer('Доступ пока закрыт.')
             return
         user = get_or_create_user(sender.id, message.chat.id)
+        # Telegram ID — для доступа; users.id — для личных записей в SQLite.
         data['user_id'] = user['id']
         data['app_user'] = user
         state = data.get('state')

@@ -1,3 +1,5 @@
+# Кнопки под сообщением: выбор дня, управление тренировкой и подтверждения.
+# callback_data — команда; владелец и актуальность проверяются обработчиком.
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 

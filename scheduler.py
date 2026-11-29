@@ -1,3 +1,5 @@
+# Напоминания по личному расписанию предлагают начать опрос, не меняя диалог.
+# После перезапуска задачи создаются заново из настроек пользователя.
 """Personal reminder jobs. Notifications never change FSM state."""
 import logging
 
@@ -32,6 +34,7 @@ def reschedule_notifications(bot, user_id):
     settings = get_user_settings(user_id)
     for offset, period in enumerate(('morning', 'evening')):
         job_id = f'{period}:{user_id}'
+        # Владелец в ID: смена времени не затрагивает чужие уведомления.
         if scheduler.get_job(job_id):
             scheduler.remove_job(job_id)
         if (not settings or not settings[offset + 2]

@@ -1,3 +1,5 @@
+# Главное меню: reply-кнопка отправляет обычный текст от пользователя.
+# Реакция на текст определяется обработчиками в handlers/.
 from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
 
 

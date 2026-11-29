@@ -1,3 +1,5 @@
+# Построение PNG в памяти, без запросов в Telegram и SQLite.
+# Рендер вызывается в отдельном потоке; lock защищает matplotlib.
 """Standalone PNG charts in memory; no GUI, database writes or network."""
 from io import BytesIO
 from datetime import timedelta

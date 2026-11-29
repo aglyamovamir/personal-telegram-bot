@@ -1,3 +1,5 @@
+# Короткие кнопки редактора: токен экрана и номер действия вместо длинных данных.
+# Действия хранятся в личном FSM; старый экран не должен менять новый черновик.
 """Compact opaque callbacks; actual actions stay in the user's FSM."""
 from uuid import uuid4
 

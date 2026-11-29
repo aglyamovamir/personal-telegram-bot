@@ -1,0 +1,798 @@
+{
+  "snapshot_date": "2026-11-29",
+  "scope": "Python application, administrative tools, and tests; excludes .venv and caches",
+  "files": [
+    {
+      "path": "access.py",
+      "lines": 71,
+      "sha256": "049ee618a9ecfb6e205fd43b1113dffafed8cad1e4a7e9798644142f5921bfb3",
+      "symbols": [
+        "open_registration_enabled",
+        "allowed_telegram_ids",
+        "PrivateAccessMiddleware"
+      ]
+    },
+    {
+      "path": "database/analytics.py",
+      "lines": 145,
+      "sha256": "3271d199473f606a2aeb472fd36d9cd282392fb94b6e56704adaac17ddc94dc4",
+      "symbols": [
+        "number",
+        "measures",
+        "load",
+        "group_for",
+        "breakdown",
+        "occurrence_map",
+        "composition",
+        "available_exercises",
+        "exercise_for",
+        "weight_label",
+        "period_records",
+        "exercise_records"
+      ]
+    },
+    {
+      "path": "database/catalog.py",
+      "lines": 237,
+      "sha256": "e7127329dcfb95bd2df72435a23e60579123bb494a3e8cbd2d175e16f8c74c58",
+      "symbols": [
+        "normalize",
+        "russian_name",
+        "names",
+        "search_tokens",
+        "score",
+        "search_exercises",
+        "image_source",
+        "get_exercise",
+        "exercise_images"
+      ]
+    },
+    {
+      "path": "database/catalog_localization.py",
+      "lines": 635,
+      "sha256": "ce7809be1efecab2fe5139892175e792b7bd251c133346572bc95b0fb69a77d0",
+      "symbols": []
+    },
+    {
+      "path": "database/db.py",
+      "lines": 501,
+      "sha256": "851d1858aa2a4a5f1656d6b46f692533ee6ea129d9d26346de040dd8f61fe4e8",
+      "symbols": [
+        "WorkoutAccessError",
+        "get_connection",
+        "_connection",
+        "init_db",
+        "get_initial_owner_telegram_id",
+        "_user",
+        "get_user",
+        "get_or_create_user",
+        "_now",
+        "user_today",
+        "_workout",
+        "get_workout",
+        "get_active_workout",
+        "create_workout",
+        "_insert_set",
+        "save_set",
+        "save_exercise_sets",
+        "_require_legacy_workout",
+        "finish_workout",
+        "_finish_workout",
+        "cancel_workout",
+        "get_workout_revision",
+        "get_last_workout_by_type",
+        "get_last_workout",
+        "get_recent_workouts",
+        "get_history_sets",
+        "get_workout_sets",
+        "get_last_exercise_sets",
+        "_workout_order",
+        "_history_occurrences",
+        "_history_workout",
+        "get_history_workout",
+        "get_previous_exercise_result",
+        "_save_metrics",
+        "save_morning_metrics",
+        "save_evening_metrics",
+        "get_daily_metrics",
+        "update_daily_metric",
+        "has_workout_on_date",
+        "save_user_settings",
+        "get_user_settings",
+        "notification_users",
+        "finish_legacy_workout",
+        "get_history_days",
+        "_snapshot_day_identity"
+      ]
+    },
+    {
+      "path": "database/import_legacy_program.py",
+      "lines": 46,
+      "sha256": "22cbbde43835ead322dfa4dd46ec3050285a7dd254e11ee61e3ecab6d8fdf1af",
+      "symbols": [
+        "import_legacy_program",
+        "main"
+      ]
+    },
+    {
+      "path": "database/migrations.py",
+      "lines": 156,
+      "sha256": "8bf5c39ddfff3028bbbfa8a0ac1d9626436f7c52a8309715890d028aedbbb4cb",
+      "symbols": [
+        "_check",
+        "_rebuild",
+        "migrate",
+        "main"
+      ]
+    },
+    {
+      "path": "database/migrations_v2.py",
+      "lines": 121,
+      "sha256": "59866b1011864dd7451bf6a7787fb15b32aff6c426a26181964072522c690f08",
+      "symbols": [
+        "_validate_tables",
+        "migrate_v2",
+        "main"
+      ]
+    },
+    {
+      "path": "database/migrations_v3.py",
+      "lines": 50,
+      "sha256": "79f3b9b6e60029af692e99692725ddefbfbf89083c194b50b9359160148d5415",
+      "symbols": [
+        "migrate_v3",
+        "main"
+      ]
+    },
+    {
+      "path": "database/migrations_v4.py",
+      "lines": 72,
+      "sha256": "418967304508dc2bd1c06e2db37bf64a7e49cc35827fce7656ddc1096380777f",
+      "symbols": [
+        "migrate_v4",
+        "main"
+      ]
+    },
+    {
+      "path": "database/programs.py",
+      "lines": 234,
+      "sha256": "734de96b96a7a6441f0bb29d866d53f92e360f9eb696ef0a44c6f1d3494a5893",
+      "symbols": [
+        "ProgramAccessError",
+        "_program",
+        "_name",
+        "_positive",
+        "_template",
+        "_write_days",
+        "_read",
+        "create_program",
+        "get_program",
+        "get_day",
+        "list_programs",
+        "update_program",
+        "delete_program",
+        "activate_program",
+        "get_active_program",
+        "next_day",
+        "_editable",
+        "archive_program",
+        "restore_program"
+      ]
+    },
+    {
+      "path": "database/sessions.py",
+      "lines": 279,
+      "sha256": "439983c1a505bb0c404f47482430aba3589214e22452cd9b534ba30aaf6067d6",
+      "symbols": [
+        "_dump",
+        "_session",
+        "get_session",
+        "_can_resume",
+        "_unfinished",
+        "get_unfinished_workout",
+        "get_resume_session",
+        "delete_unfinished_workout",
+        "finish_unfinished_workout",
+        "start_day",
+        "advance_cycle",
+        "_advance",
+        "complete_exercise",
+        "postpone_exercise",
+        "get_occurrence_sets",
+        "_last_recorded",
+        "previous_exercise",
+        "replace_previous_sets"
+      ]
+    },
+    {
+      "path": "fix_google_sheets_formats.py",
+      "lines": 262,
+      "sha256": "7656df57fa024fa4a37e3a7c4a1e09b84a1de5d33858a6f50eededfa0a4f7c31",
+      "symbols": [
+        "numeric_value",
+        "serial_value",
+        "cells",
+        "make_plan",
+        "read_snapshot",
+        "entered_values",
+        "verify",
+        "repair",
+        "open_owner_spreadsheet",
+        "main"
+      ]
+    },
+    {
+      "path": "google_sheets.py",
+      "lines": 484,
+      "sha256": "97da1cb4301b7009e91e4177cc1efdade56d14f5e13930808c6de623c096b65d",
+      "symbols": [
+        "get_sheet",
+        "minutes_to_time",
+        "format_daily_row",
+        "sync_daily_metrics",
+        "sync_workout",
+        "_sync_workout",
+        "export_enabled",
+        "safe_sync_daily_metrics",
+        "safe_sync_workout",
+        "to_sheets_datetime",
+        "to_sheets_date",
+        "_sheet_id"
+      ]
+    },
+    {
+      "path": "handlers/analytics.py",
+      "lines": 211,
+      "sha256": "d8f271f8f362183c9a51151c5630173040da43f19bf096c508e5e6d78644f8d1",
+      "symbols": [
+        "AnalyticsState",
+        "show_menu",
+        "send_text",
+        "send_chart",
+        "send_completion_report",
+        "page_number",
+        "show_exercises",
+        "analytics_callback",
+        "leave_analytics_search",
+        "analytics_search"
+      ]
+    },
+    {
+      "path": "handlers/daily.py",
+      "lines": 572,
+      "sha256": "8e1adf18dba98c702a61e1af6d5062b9bbb0f8309277d227e477182ebc555f70",
+      "symbols": [
+        "parse_clock_time",
+        "parse_duration_minutes",
+        "configure_scheduler",
+        "morning_start",
+        "morning_sleep_start",
+        "morning_wake_time",
+        "morning_sleep_duration",
+        "morning_sleep_score",
+        "evening_start",
+        "evening_productivity",
+        "evening_stress",
+        "evening_mood",
+        "evening_steps",
+        "evening_screen_time",
+        "change_time_start",
+        "schedule_morning_time",
+        "schedule_evening_time",
+        "edit_day_start",
+        "edit_day_date",
+        "edit_day_field",
+        "edit_day_value"
+      ]
+    },
+    {
+      "path": "handlers/program_editor.py",
+      "lines": 495,
+      "sha256": "3bb79a96e28d750dfc06126bee53a77a8425ab1f390fb7dd53032ae80f6600cd",
+      "symbols": [
+        "render",
+        "clean_editor",
+        "loaded_editor",
+        "drop_empty_days",
+        "cleanup_media",
+        "show_list",
+        "show_program",
+        "show_day",
+        "show_exercise",
+        "show_optional_plan",
+        "confirm",
+        "guard",
+        "editor_start",
+        "open_program_editor",
+        "open_active_editor",
+        "close_editor",
+        "ask",
+        "search_results",
+        "show_catalog_card",
+        "append_exercise",
+        "persist",
+        "show_save_error",
+        "preview",
+        "editor_callback",
+        "dispatch_action",
+        "editor_text",
+        "editor_screen_text"
+      ]
+    },
+    {
+      "path": "handlers/program_editor_views.py",
+      "lines": 169,
+      "sha256": "7dbf64dcea53aa27d73eeb4e48a2e2bcbe25bb04fbe217fb3c2d805dc59cbad7",
+      "symbols": [
+        "button",
+        "page_slice",
+        "nav",
+        "exits",
+        "list_view",
+        "program_view",
+        "day_view",
+        "reorder_view",
+        "position_view",
+        "catalog_card",
+        "format_plan",
+        "day_summary",
+        "exercise_view",
+        "optional_plan_view"
+      ]
+    },
+    {
+      "path": "handlers/start.py",
+      "lines": 695,
+      "sha256": "fdbf97c6a808cb2cc16640fb8ca3f5fc8b5602ddb50ca82fcc84fcf9c4f7f5f5",
+      "symbols": [
+        "help_command",
+        "format_exercise_sets",
+        "after_workout_finished",
+        "show_session",
+        "show_training",
+        "show_unfinished_workout",
+        "resume_training",
+        "unfinished_workout_action",
+        "show_current_unfinished",
+        "legacy_programs",
+        "finish_legacy_workout",
+        "start_command",
+        "morning_menu_button",
+        "evening_menu_button",
+        "today_menu_button",
+        "training_menu_button",
+        "resume_command",
+        "training_button",
+        "training_program_controls",
+        "training_page",
+        "program_selected",
+        "workout_selected",
+        "valid_control",
+        "postpone_exercise",
+        "finish_workout_button",
+        "cancel_current_workout",
+        "ask_delete_workout",
+        "exit_current_workout",
+        "history_menu_button",
+        "show_history_days",
+        "history_days_back",
+        "history_day_selected",
+        "history_selected",
+        "show_history_workout",
+        "process_exercise_input",
+        "return_to_workout",
+        "correct_previous",
+        "cancel_correction",
+        "process_correction",
+        "confirm_workout_cancel",
+        "deletion_confirmation_text",
+        "expired_workout_button"
+      ]
+    },
+    {
+      "path": "handlers/today.py",
+      "lines": 13,
+      "sha256": "9a8508d65e1ac4af1d649fc3cf5f62d191d1de2037254cab61a23cf8be9f1f6d",
+      "symbols": [
+        "today_handler"
+      ]
+    },
+    {
+      "path": "handlers/unfinished_workout_views.py",
+      "lines": 106,
+      "sha256": "a2b4af7d3f28628c5788c56521b2c1ffa1fae9a7cb21bf69939f8b4fa9cb664b",
+      "symbols": [
+        "plural",
+        "elapsed_since",
+        "start_time",
+        "date_label",
+        "metadata",
+        "format_set",
+        "compact_card",
+        "all_sets_pages",
+        "deletion_warning"
+      ]
+    },
+    {
+      "path": "handlers/workout_navigation.py",
+      "lines": 37,
+      "sha256": "66e3fb31abf87ec20956557cf22bd9dbb3fa7488ef925d94f32f302f5a4841b9",
+      "symbols": [
+        "park_workout_state",
+        "clear_workout_state"
+      ]
+    },
+    {
+      "path": "import_exercises.py",
+      "lines": 180,
+      "sha256": "b36ee72ceee10d8b520267e56cbda2ba602352a859f5342999e0e1b49f818938",
+      "symbols": [
+        "main"
+      ]
+    },
+    {
+      "path": "import_workouts.py",
+      "lines": 488,
+      "sha256": "5fd2b86397ceb8af86246295ca05d75b52f8a0178689cc65edceba84fb9054fe",
+      "symbols": [
+        "import_workout",
+        "main"
+      ]
+    },
+    {
+      "path": "keyboards/analytics.py",
+      "lines": 56,
+      "sha256": "42d3cc2f35aef9ec86f96c3b1a78bfd33fe59d92bb221165f2418be13acf6316",
+      "symbols": [
+        "keyboard",
+        "menu",
+        "periods",
+        "day_choices",
+        "report_controls",
+        "exercise_choices"
+      ]
+    },
+    {
+      "path": "keyboards/main_menu.py",
+      "lines": 22,
+      "sha256": "5455f7b459aa3bc94e0c9e10a22256753f2be33710ee08a885246314ee850656",
+      "symbols": []
+    },
+    {
+      "path": "keyboards/program_editor.py",
+      "lines": 22,
+      "sha256": "5f7b435a6a843c24c56e1c9b9064a19887deec75f522f383aa0852d8d74a0445",
+      "symbols": [
+        "editor_keyboard"
+      ]
+    },
+    {
+      "path": "keyboards/workout_menu.py",
+      "lines": 46,
+      "sha256": "ef96fccb92dd71d31ae9cedb6013a144eb5fc43db846d4572228b8e50aae70ac",
+      "symbols": [
+        "workout_menu",
+        "workout_controls",
+        "correction_controls",
+        "cancel_workout_controls"
+      ]
+    },
+    {
+      "path": "main.py",
+      "lines": 48,
+      "sha256": "999feb8e300faa1be3109592e2734ad169c9b1b94a08c32e6409cdc5baf5c625",
+      "symbols": [
+        "main"
+      ]
+    },
+    {
+      "path": "scheduler.py",
+      "lines": 52,
+      "sha256": "6ac9e6afa06687e97df17d58b917bfc30764fd8f738159e836f2340e67758fce",
+      "symbols": [
+        "send_reminder",
+        "reschedule_notifications",
+        "schedule_all_notifications"
+      ]
+    },
+    {
+      "path": "states/daily.py",
+      "lines": 28,
+      "sha256": "f257629d5e314067ca93bf96a4fd98e1eee401713e998e98bd2065503c4928e9",
+      "symbols": [
+        "DailyMorningState",
+        "DailyEveningState",
+        "DailyScheduleState",
+        "DailyEditState"
+      ]
+    },
+    {
+      "path": "states/program_editor.py",
+      "lines": 8,
+      "sha256": "679d1b9fcbf4c4431b98de44a57c5934753ee5fdcf9f44fd1af0e43f6c7a5ff9",
+      "symbols": [
+        "ProgramEditor"
+      ]
+    },
+    {
+      "path": "states/workout.py",
+      "lines": 9,
+      "sha256": "72224ea53f8842b3e0eb474768eb035c30923aaf24a104d813bcac21e1ecebce",
+      "symbols": [
+        "WorkoutState"
+      ]
+    },
+    {
+      "path": "tests/legacy_schema.py",
+      "lines": 149,
+      "sha256": "94c9b9efb2ef9be52a79235b94ea39206fae2ec8567c0bbf829143c93a7260e6",
+      "symbols": [
+        "create_legacy_database"
+      ]
+    },
+    {
+      "path": "tests/program_fixtures.py",
+      "lines": 19,
+      "sha256": "45b072dff7b79856f9eefa0cc88d85948ba21f5dd9078750570c24f9f2118800",
+      "symbols": [
+        "seed_catalog",
+        "friend_program"
+      ]
+    },
+    {
+      "path": "tests/test_analytics.py",
+      "lines": 356,
+      "sha256": "f47ecb7c707357db75b45ffd426af16ade00be157f35fca58301bd6735f74fac",
+      "symbols": [
+        "AnalyticsDatabaseTests",
+        "AnalyticsHandlerTests"
+      ]
+    },
+    {
+      "path": "tests/test_catalog_search.py",
+      "lines": 184,
+      "sha256": "907d1750d3d9ae887b7678aab5c49c79bfdc943f4f4567566cc260d8ab55d6f4",
+      "symbols": [
+        "CatalogSearchTests"
+      ]
+    },
+    {
+      "path": "tests/test_catalog_ux.py",
+      "lines": 188,
+      "sha256": "c7ceffc7ca80f9559d7fa120e5d08834063b0738ae7bd5be2da6d1ebf44cae5d",
+      "symbols": [
+        "CatalogUXTests"
+      ]
+    },
+    {
+      "path": "tests/test_database.py",
+      "lines": 70,
+      "sha256": "ed0520fe87e03f8c6a6c3b1bd553e300986ccda8bdd8fc910058a1f664e1b118",
+      "symbols": [
+        "TemporaryDatabaseTestCase",
+        "DatabaseSmokeTests"
+      ]
+    },
+    {
+      "path": "tests/test_editor.py",
+      "lines": 466,
+      "sha256": "3509da5c151984658bb3c60fb92d95a4861421d5f3c55c83268a0909ccd1f627",
+      "symbols": [
+        "EditorTestCase",
+        "EditorTests",
+        "EditorDatabaseTests",
+        "MigrationV3Tests"
+      ]
+    },
+    {
+      "path": "tests/test_google_sheets.py",
+      "lines": 251,
+      "sha256": "13c686a13b107789243f3384796b511d9a7795a1f9bbbb056175b41bd32b6c3a",
+      "symbols": [
+        "MemorySheetsClient",
+        "GoogleSheetsWorkoutTests"
+      ]
+    },
+    {
+      "path": "tests/test_handlers.py",
+      "lines": 351,
+      "sha256": "297182799a204d26c38d1fff3b428ed3f5a2ea48d6a5b0caff6cf19d9edc1b6f",
+      "symbols": [
+        "FakeSession",
+        "TelegramTestCase",
+        "HandlerTests"
+      ]
+    },
+    {
+      "path": "tests/test_migrations.py",
+      "lines": 174,
+      "sha256": "b3204e711ebca31fd2519a0d2d7862a313049bdcbb86471b828ba42f65d52686",
+      "symbols": [
+        "MigrationTests"
+      ]
+    },
+    {
+      "path": "tests/test_multiuser.py",
+      "lines": 226,
+      "sha256": "e3f60bfce86c7f28ca1cd55d2afd1b2861f480fce8249ae8cd348926e5b8047c",
+      "symbols": [
+        "MultiuserTests"
+      ]
+    },
+    {
+      "path": "tests/test_parser.py",
+      "lines": 27,
+      "sha256": "445bcdce0f729728fbaefd7a86aacefa6016a4fea8267101839c1bfb4ddf3d4d",
+      "symbols": [
+        "ParserInputExamplesTests"
+      ]
+    },
+    {
+      "path": "tests/test_program_ux_integration.py",
+      "lines": 112,
+      "sha256": "bba32a6f40eb936a42a5a6dbcdbe4a17ca91b72fd1e6f72a42132eede476d092",
+      "symbols": [
+        "ProgramWorkoutIntegrationTests"
+      ]
+    },
+    {
+      "path": "tests/test_programs.py",
+      "lines": 288,
+      "sha256": "defcb1e55ee7ce10307f2e611cf536d35c92eefe27536ca660eb4cf564ede18c",
+      "symbols": [
+        "document",
+        "ProgramTests",
+        "MigrationV2Tests"
+      ]
+    },
+    {
+      "path": "tests/test_release_hotfix.py",
+      "lines": 169,
+      "sha256": "976c10fb45abea392e4f935cd5de8e666393251d70080bb8286daf97f9cdee07",
+      "symbols": [
+        "ReleaseHotfixTests"
+      ]
+    },
+    {
+      "path": "tests/test_sheets_repair.py",
+      "lines": 173,
+      "sha256": "ed1a08cfe467cd27e16d5f1b5f1fb1ba7d3ec70742298abffe49c34bbeb98304",
+      "symbols": [
+        "cell",
+        "snapshot",
+        "MemoryRepairClient",
+        "HistoricalSheetsRepairTests"
+      ]
+    },
+    {
+      "path": "tests/test_simple_flows.py",
+      "lines": 60,
+      "sha256": "2e784d7d0870bf15d794a08cf93b707d87887d8e50c9c6176eb7b96210dbefab",
+      "symbols": [
+        "SimpleCreationTests",
+        "CorrectionCompatibilityTests"
+      ]
+    },
+    {
+      "path": "tests/test_simple_programs.py",
+      "lines": 193,
+      "sha256": "6de35b78b3229b43853be67f769ce0c78cd51777ae26b36361cf82313000d098",
+      "symbols": [
+        "simple_days",
+        "PlanTestCase",
+        "SimpleProgramTests",
+        "OccurrenceIdentityTests",
+        "MigrationV4Tests"
+      ]
+    },
+    {
+      "path": "tests/test_unfinished_workout.py",
+      "lines": 231,
+      "sha256": "684f072b9b350381275b07743c0bcc9d84aee1e410a350db9fdecaf8f277beaf",
+      "symbols": [
+        "UnfinishedWorkoutTests"
+      ]
+    },
+    {
+      "path": "tests/test_workout_corrections.py",
+      "lines": 258,
+      "sha256": "9f45e7c74a485f26b0075e25e8f1f1d243708d5c1d156ef916c5fada3e66f547",
+      "symbols": [
+        "CorrectionDatabaseTests",
+        "WorkoutActionTests"
+      ]
+    },
+    {
+      "path": "tests/test_workout_presentation.py",
+      "lines": 187,
+      "sha256": "1d894f88a1010b80220f92e109dd9d40a81af5386b7aa5ad06bc774e763db604",
+      "symbols": [
+        "actual",
+        "plain",
+        "BoldValidator",
+        "WorkoutPresentationTests"
+      ]
+    },
+    {
+      "path": "tests/test_workout_ux_database.py",
+      "lines": 180,
+      "sha256": "8bd34a78341a2af64cec586acddc7d0d98bb46fd923588b58616c60492fa0656",
+      "symbols": [
+        "WorkoutUxDatabaseTests"
+      ]
+    },
+    {
+      "path": "tests/test_workout_ux_hotfix.py",
+      "lines": 487,
+      "sha256": "c98616e18716d7e951de10a1130b091ea58367ac616680d438939105af9bdf3b",
+      "symbols": [
+        "CheckedHTML",
+        "WorkoutUXHotfixTests"
+      ]
+    },
+    {
+      "path": "workouts/analytics_presentation.py",
+      "lines": 96,
+      "sha256": "069c89d01913c009708406cfcce839fe9148a6b2250f08f3ae883653c2e1d979",
+      "symbols": [
+        "delta",
+        "elapsed",
+        "summary",
+        "comparison",
+        "exercise_summary"
+      ]
+    },
+    {
+      "path": "workouts/charts.py",
+      "lines": 62,
+      "sha256": "1a62fe9919afdf855a9a01896d700022d00120684f2ac33194c6186e73361435",
+      "symbols": [
+        "render_chart"
+      ]
+    },
+    {
+      "path": "workouts/parser.py",
+      "lines": 177,
+      "sha256": "f09a69df8d3fb7e0a2e507cfc29d53576ee308b13dafd46960186a81768cf6de",
+      "symbols": [
+        "parse_exercise_input",
+        "_parse_numbers"
+      ]
+    },
+    {
+      "path": "workouts/plan_parser.py",
+      "lines": 27,
+      "sha256": "f16f98ceda02c5c922aff91f54dc9c1eaf395b70ac071881bd2bed601b185804",
+      "symbols": [
+        "parse_plan"
+      ]
+    },
+    {
+      "path": "workouts/presentation.py",
+      "lines": 208,
+      "sha256": "25ee4d36b821ac7fcd136d09d76f6db6d604f0cd33912e17212e9706cd0ba705",
+      "symbols": [
+        "workout_zone",
+        "timezone_label",
+        "local_datetime",
+        "format_datetime",
+        "format_date",
+        "format_number",
+        "set_value",
+        "grouped_set_lines",
+        "_plain",
+        "current_exercise_card",
+        "saved_sets_confirmation",
+        "_chunks_from_parts",
+        "html_chunks",
+        "completed_history_chunks"
+      ]
+    },
+    {
+      "path": "workouts/program.py",
+      "lines": 149,
+      "sha256": "baf3f1f969345f06e87c2609dbcbde4c2fd53c3dc174ed8c5c8c6c63c60cb9f8",
+      "symbols": []
+    }
+  ]
+}

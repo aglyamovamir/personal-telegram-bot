@@ -1,9 +1,11 @@
+# Точка входа: собирает бота, доступ, обработчики и расписание уведомлений.
+# Начинай чтение проекта здесь; краткое объяснение — в README.md.
 import asyncio
 import os
 
 from dotenv import load_dotenv
 
-# Configuration must be loaded before importing modules that read DB_PATH.
+# Настройки нужны до импортов: database.db читает DB_PATH при импорте.
 load_dotenv()
 
 from aiogram import Bot, Dispatcher
@@ -20,8 +22,8 @@ from scheduler import scheduler, schedule_all_notifications
 
 
 async def main():
-    init_db()  # Validate only; legacy schemas require the explicit offline tool.
-    allowed_telegram_ids()  # Refuse startup with missing/invalid access policy.
+    init_db()  # Проверяет готовую базу; миграции запускаются отдельно.
+    allowed_telegram_ids()  # Ошибочная политика доступа останавливает запуск.
     bot = Bot(token=os.environ['BOT_TOKEN'])
     dp = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
     dp.message.outer_middleware(PrivateAccessMiddleware())

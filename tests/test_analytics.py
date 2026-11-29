@@ -311,3 +311,46 @@ class AnalyticsHandlerTests(TelegramTestCase):
             await self.send(222, '40 8')
             await self.send(222, '60 8')
         self.authorize.assert_not_called()
+
+    async def test_all_finish_paths_export_saved_facts_once_and_preserve_other_context(self):
+        for way in ('button', 'exit', 'card', 'legacy', 'automatic'):
+            with self.subTest(way=way):
+                context = self.context(222)
+                await context.update_data(unrelated_context={'keep': True})
+                if way == 'legacy':
+                    wid = db.create_workout(self.friend, 'Legacy')
+                    await context.update_data(workout_id=wid)
+                else:
+                    await self.click(222, 'nextday')
+                    wid = db.get_active_workout(self.friend)[0]
+                events = []
+
+                def export(user_id, workout_id):
+                    self.assertEqual((user_id, workout_id), (self.friend, wid))
+                    self.assertIsNotNone(db.get_workout(user_id, workout_id)[3])
+                    events.append('export')
+
+                async def report(message, user_id, workout_id):
+                    self.assertEqual((user_id, workout_id), (self.friend, wid))
+                    self.assertNotIn('workout_id', await context.get_data())
+                    events.append('report')
+
+                with patch('handlers.start.safe_sync_workout', side_effect=export), \
+                     patch('handlers.start.send_completion_report', side_effect=report):
+                    if way == 'button':
+                        await self.click(222, self.last_control(222, 'finish'))
+                    elif way == 'exit':
+                        await self.send(222, '/exit')
+                    elif way == 'card':
+                        await self.send(222, '🏋️ Тренировка')
+                        token = (await context.get_data())['unfinished']['token']
+                        await self.click(222, f'uf:{token}:finish:')
+                    elif way == 'legacy':
+                        await self.click(222, f'legacyfinish:{wid}')
+                    else:
+                        await self.send(222, '40 8')
+                        await self.send(222, '60 8')
+
+                self.assertEqual(events, ['export', 'report'])
+                self.assertIsNone(db.get_active_workout(self.friend))
+                self.assertEqual((await context.get_data())['unrelated_context'], {'keep': True})

@@ -22,6 +22,7 @@ from handlers import start, daily, today, program_editor, analytics
 from legacy_schema import create_legacy_database
 from scheduler import send_reminder, reschedule_notifications
 from states.workout import WorkoutState
+from states.daily import DailyMorningState, DailyEveningState, DailyScheduleState, DailyEditState
 from program_fixtures import seed_catalog, friend_program, import_legacy_program, WORKOUTS
 
 
@@ -235,6 +236,63 @@ class HandlerTests(TelegramTestCase):
             await self.send(222, text)
         self.assertEqual(db.get_user_settings(self.friend)[:2], ('09:00', '23:00'))
         self.assertIsNone(db.get_user_settings(self.uid))
+
+    async def test_morning_distinguishes_clock_time_from_duration(self):
+        await self.send(111, '/morning')
+        for value in ('24:00', '23:60', '-1:15', 'wrong'):
+            await self.send(111, value)
+            self.assertEqual(await self.context(111).get_state(), DailyMorningState.sleep_start.state)
+        await self.send(111, ' 7:05 ')
+        self.assertEqual((await self.context(111).get_data())['sleep_start'], '7:05')
+        await self.send(111, '23:59')
+        for value in ('2:60', '-1:00'):
+            await self.send(111, value)
+            self.assertEqual(await self.context(111).get_state(), DailyMorningState.sleep_duration.state)
+        await self.send(111, '25:05')
+        await self.send(111, '88')
+        metrics = db.get_daily_metrics(self.uid, db.user_today(self.uid))
+        self.assertEqual(metrics[1:5], ('7:05', '23:59', 1505, 88))
+
+    async def test_evening_duration_validation_preserves_morning_fields(self):
+        day = db.user_today(self.uid)
+        db.save_morning_metrics(self.uid, day, '23:00', '07:00', 480, 80)
+        for text in ('/evening', '7', '3', '8', '1234'):
+            await self.send(111, text)
+        for value in ('-1:00', '2:60'):
+            await self.send(111, value)
+            self.assertEqual(await self.context(111).get_state(), DailyEveningState.screen_time.state)
+        await self.send(111, '25:05')
+        metrics = db.get_daily_metrics(self.uid, day)
+        self.assertEqual(metrics[1:5], ('23:00', '07:00', 480, 80))
+        self.assertEqual(metrics[5:], (7, 3, 8, 1234, 1505))
+
+    async def test_schedule_rejects_invalid_clocks_without_reformatting_valid_input(self):
+        await self.send(111, '/change_time')
+        for value in ('24:00', '12:60'):
+            await self.send(111, value)
+            self.assertEqual(await self.context(111).get_state(), DailyScheduleState.morning_time.state)
+        await self.send(111, ' 7:05 ')
+        await self.send(111, '24:00')
+        self.assertEqual(await self.context(111).get_state(), DailyScheduleState.evening_time.state)
+        await self.send(111, '23:59')
+        self.assertEqual(db.get_user_settings(self.uid)[:2], ('7:05', '23:59'))
+
+    async def test_edit_time_and_duration_keep_existing_formats_and_other_fields(self):
+        day = db.user_today(self.uid)
+        date_text = datetime.fromisoformat(day).strftime('%d.%m.%Y')
+        db.save_morning_metrics(self.uid, day, '23:00', '07:00', 480, 80)
+        for text in ('/edit_day', date_text, '1', '24:00'):
+            await self.send(111, text)
+        self.assertEqual(await self.context(111).get_state(), DailyEditState.value.state)
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[1], '23:00')
+        await self.send(111, '7:05')
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[1], '07:05')
+        for text in ('/edit_day', date_text, '3', '2:60'):
+            await self.send(111, text)
+        self.assertEqual(await self.context(111).get_state(), DailyEditState.value.state)
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[3], 480)
+        await self.send(111, '25:05')
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[1:5], ('07:05', '07:00', 1505, 80))
 
     async def test_restart_orphan_can_be_explicitly_finished_or_cancelled(self):
         wid = db.create_workout(self.uid, 'A')  # No in-memory FSM after restart.

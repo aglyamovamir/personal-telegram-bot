@@ -1,3 +1,5 @@
+# Тексты и действия экранов редактора без отправки сообщений.
+# Такое представление проверяется без подключения Telegram и базы.
 """Pure text/button descriptions, with no SQL and no Telegram requests."""
 
 

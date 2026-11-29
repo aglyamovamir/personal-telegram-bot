@@ -1,3 +1,5 @@
+# Меню аналитики и выбор периода / дня / упражнения.
+# В callback передаются короткие числовые ориентиры, а не длинные названия.
 """Small callbacks contain numeric anchors only, never exercise names."""
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 

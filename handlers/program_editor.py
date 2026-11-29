@@ -1,3 +1,5 @@
+# Диалог редактора: получает ввод, выбирает экран, сохраняет полезные изменения.
+# Тексты — в program_editor_views; проверка и запись программы — в database.
 """Autosaved owned program editor; transient search/new names live in the FSM."""
 from copy import deepcopy
 from pathlib import Path
@@ -231,6 +233,7 @@ async def persist(message, state, user_id, editor, after):
             pid = editor['program_id']
             days = editor['draft']['days'] if editor['draft']['days'] != editor['original_days'] else None
             programs.update_program(user_id, pid, name=editor['draft']['name'], days=days, expected_revision=editor['revision'])
+        # Подтверждаем сохранение по перечитанной записи, а не по черновику.
         updated = loaded_editor(programs.get_program(user_id, pid))
     except (sqlite3.Error, ValueError) as error:
         editor['last_save_error'] = str(error)

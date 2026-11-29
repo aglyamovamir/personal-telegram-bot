@@ -1,3 +1,5 @@
+# Тексты по готовым расчётам: что изменилось и какие данные неполны.
+# Сравнение объёма не доказывает причинность или рост физической силы.
 """Deterministic descriptions; no AI or claims about strength/causation."""
 from html import escape
 from database.analytics import composition, occurrence_map, measures, weight_label

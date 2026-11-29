@@ -1,3 +1,5 @@
+# Меню и поиск аналитики: получает расчёты и отправляет текст / график.
+# Открытие отчёта сохраняет текущий диалог тренировки или редактора.
 """Read-only analytics navigation. Existing workout/editor FSM is preserved."""
 import asyncio
 import logging

@@ -1,3 +1,5 @@
+# Карточка незавершённой тренировки показывает только записанные факты.
+# Время с момента старта не выдаётся за измеренную длительность занятия.
 """Display only recorded facts; elapsed time is never workout duration."""
 from datetime import datetime, timezone
 from workouts.presentation import (format_date, format_datetime, format_number,

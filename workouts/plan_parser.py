@@ -1,3 +1,5 @@
+# Разбор необязательного плана в редакторе, а не отчёта о выполнении.
+# Пустой план допустим по allow_empty; факты тренировки здесь не сохраняются.
 """Parse planned sets without ever inserting actual workout sets."""
 import math
 

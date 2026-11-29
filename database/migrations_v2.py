@@ -1,3 +1,5 @@
+# Миграция v2: личные программы, снимки и связь подхода с позицией упражнения.
+# Инструкция для офлайн-копии — docs/database/MIGRATIONS.md.
 """Explicit v1 -> v2 migration. The v1 migrator remains unchanged."""
 import argparse
 import sqlite3

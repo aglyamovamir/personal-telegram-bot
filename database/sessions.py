@@ -1,3 +1,5 @@
+# Ход начатой тренировки: снимок дня, очередь и реальные записанные подходы.
+# Снимок не меняется при правке программы; прогресс переживает перезапуск.
 """Immutable plan snapshot plus transactional, restart-safe training progress."""
 import json
 import hashlib
@@ -172,8 +174,8 @@ def _advance(c, user_id, session, *, postpone):
         progress['postponed'].append(current)
     else:
         progress['completed'].append(current)
-    # Preserve the previous behavior: return to deferred exercise after a
-    # completed exercise; after deferring continue through the main sequence.
+    # После «Отложить» идём дальше по плану. После записи следующего упражнения
+    # возвращаемся к отложенным; выполненные в очередь больше не попадают.
     queues = ('remaining', 'postponed') if postpone else ('postponed', 'remaining')
     progress['current'] = None
     for key in queues:
@@ -272,6 +274,6 @@ def replace_previous_sets(user_id, workout_id, position, revision, sets):
                            item['is_warmup'], exercise['exercise_id'], now)
             set_id = c.execute('SELECT last_insert_rowid()').fetchone()[0]
             c.execute('INSERT INTO workout_set_occurrences VALUES (?,?,?)', (set_id, workout_id, position))
-        # Keep progress JSON and the immutable snapshot byte-for-byte unchanged.
+        # Исправление меняет подходы, сохраняя текущий шаг и снимок программы.
         c.execute('UPDATE workout_sessions SET revision=revision+1 WHERE workout_id=?', (workout_id,))
         return _session(c, user_id, workout_id)

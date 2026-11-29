@@ -1,3 +1,5 @@
+# Личные факты и настройки в SQLite: операции проверяют владельца.
+# Здесь же проверка готовой схемы; миграции выполняются отдельно.
 """User-scoped SQLite v4 API. No automatic migrations."""
 import os
 import sqlite3
@@ -28,6 +30,7 @@ def _connection(write=False):
     c = get_connection()
     try:
         if write:
+            # Захватываем запись до чтения: проверки и изменения атомарны.
             c.execute('BEGIN IMMEDIATE')
         yield c
         if write:
@@ -361,6 +364,7 @@ def _save_metrics(user_id, date, values):
     Date.fromisoformat(date)
     if not set(values) <= set(METRIC_FIELDS):
         raise ValueError('Недопустимое поле')
+    # Только переданные поля: вечерний опрос не должен стереть утренний.
     fields = list(values)
     with _connection(True) as c:
         now = _now(c, user_id)
