@@ -15,6 +15,8 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 from database.db import get_daily_metrics, has_workout_on_date, get_user, get_initial_owner_telegram_id, get_workout, get_workout_sets
+from database import db
+from workouts.presentation import local_datetime
 
 SPREADSHEET_ID = "1zqO0E-zAHgr8pAB0Lqcb-txqEnSbbRNq_x69MATF2dM"
 _workout_sync_lock = Lock()
@@ -555,6 +557,48 @@ def export_enabled(user_id):
         return False
     owner = int(configured)
     return owner == get_initial_owner_telegram_id() and get_user(user_id)['telegram_user_id'] == owner
+
+
+def delete_workout(user_id, workout_id, expected_fingerprint):
+    """Экспорт не может вернуть строки между удалением в Sheets и SQLite."""
+    with _workout_sync_lock, _daily_sync_lock:
+        history, _ = db.backup_history_workout(user_id, workout_id, expected_fingerprint)
+        if export_enabled(user_id):
+            _delete_workout_rows(user_id, history)
+        # При сетевой ошибке факты остаются в SQLite. Повторная попытка заново
+        # ищет ID, поэтому безопасна и при потерянном ответе Google.
+        db.delete_history_workout(user_id, workout_id, expected_fingerprint)
+
+
+def _delete_workout_rows(user_id, history):
+    requests = []
+    workouts = get_sheet(user_id, 'Workouts')
+    for sheet in (workouts, get_sheet(user_id, 'Sets')):
+        rows = sheet.get_all_values(value_render_option='UNFORMATTED_VALUE')
+        if not rows:
+            continue
+        headers = [str(value).strip().lower() for value in rows[0]]
+        if headers.count('workout_id') != 1:
+            raise ValueError(f'В листе {sheet.title} нужен единственный столбец workout_id. Удаление остановлено.')
+        column = headers.index('workout_id')
+        for index in range(len(rows) - 1, 0, -1):
+            row = rows[index]
+            if len(row) > column and _sheet_id(row[column]) == history['workout_id']:
+                requests.append({'deleteDimension': {'range': {
+                    'sheetId': sheet.id, 'dimension': 'ROWS', 'startIndex': index, 'endIndex': index + 1}}})
+    local, _ = local_datetime(history['started_at'], history['timezone'])
+    if local and get_daily_metrics(user_id, local.date().isoformat()):
+        day = local.date().isoformat()
+        daily = get_sheet(user_id)
+        value = 'Да' if has_workout_on_date(user_id, day, exclude_workout_id=history['workout_id']) else 'Нет'
+        for index, row in enumerate(daily.get_all_values(value_render_option='UNFORMATTED_VALUE')[1:], 1):
+            if row and _daily_date(row[0]) == to_sheets_date(day):
+                requests.append({'updateCells': {
+                    'start': {'sheetId': daily.id, 'rowIndex': index, 'columnIndex': 7},
+                    'rows': [{'values': [{'userEnteredValue': {'stringValue': value}}]}],
+                    'fields': 'userEnteredValue'}})
+    if requests:
+        workouts.client.batch_update(workouts.spreadsheet_id, {'requests': requests})
 
 
 def safe_sync_daily_metrics(user_id, date):

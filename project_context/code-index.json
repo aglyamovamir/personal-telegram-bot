@@ -85,8 +85,8 @@
     },
     {
       "path": "database/db.py",
-      "lines": 539,
-      "sha256": "fdacfede09041e4a630153b9f3df07996663efa9b7f89eccb43e90bacf5ed3d5",
+      "lines": 573,
+      "sha256": "c183e4cdbbaca65be5d7cd739d75a0c4639bc92d063d18fcba7bfeed3c99f1f4",
       "symbols": [
         "WorkoutAccessError",
         "get_connection",
@@ -120,6 +120,9 @@
         "_history_occurrences",
         "_history_workout",
         "get_history_workout",
+        "history_fingerprint",
+        "backup_history_workout",
+        "delete_history_workout",
         "get_previous_exercise_result",
         "_save_metrics",
         "save_morning_metrics",
@@ -290,8 +293,8 @@
     },
     {
       "path": "google_sheets.py",
-      "lines": 611,
-      "sha256": "81c7f80e9ca50db0d25f6046fc77c5bd9a1708db50fd9e446bd2219fb385ff24",
+      "lines": 655,
+      "sha256": "d213a252fe7b5f585b1349867113bf0a9eba021ae2c6fe1698b88abf73a80893",
       "symbols": [
         "get_sheet",
         "minutes_to_time",
@@ -305,6 +308,8 @@
         "sync_workout",
         "_sync_workout",
         "export_enabled",
+        "delete_workout",
+        "_delete_workout_rows",
         "safe_sync_daily_metrics",
         "safe_sync_workout",
         "to_sheets_datetime",
@@ -314,8 +319,8 @@
     },
     {
       "path": "handlers/analytics.py",
-      "lines": 314,
-      "sha256": "d3e2802d988383cf8bb58776401052592b3e299f84c3ef67a19bf17d69bad931",
+      "lines": 322,
+      "sha256": "38125bd51c14b41385eca262b6ab0202338dac2bdfff88c1288da07cbdd0568f",
       "symbols": [
         "AnalyticsState",
         "clear_input",
@@ -426,8 +431,8 @@
     },
     {
       "path": "handlers/start.py",
-      "lines": 840,
-      "sha256": "3af4331705161595ffed66eb6387663f8a8a15c3ed1a00a4d13aee63769976aa",
+      "lines": 900,
+      "sha256": "3ba027770bb58659e37d99f8630f305a1b7253f7c11847058199066da6f3122c",
       "symbols": [
         "export_finished_workout",
         "finish_exports",
@@ -467,6 +472,8 @@
         "history_day_selected",
         "history_selected",
         "show_history_workout",
+        "history_delete_prompt",
+        "history_delete_confirm",
         "history_boundary",
         "history_date_choice",
         "process_exercise_input",
@@ -634,8 +641,8 @@
     },
     {
       "path": "tests/test_analytics.py",
-      "lines": 657,
-      "sha256": "c6424f9d592efbf85d96afed5d2a904dddee1716dbc0b2105a215c6b1b88d842",
+      "lines": 817,
+      "sha256": "97a731c2f3546adefbe26b1256bc2c65138b8ac1c580c7c258e60343b00c7238",
       "symbols": [
         "AnalyticsDatabaseTests",
         "AnalyticsHandlerTests"
@@ -687,8 +694,8 @@
     },
     {
       "path": "tests/test_google_sheets.py",
-      "lines": 255,
-      "sha256": "a6a191e770c7a806c1e0e3f7e26462af7efd136f83a9491ec6c5c76448ece11d",
+      "lines": 384,
+      "sha256": "f5fc74a5e62186e3673f9a21e40263048f34b37d67bbe04ec238e59e6c5098e1",
       "symbols": [
         "MemorySheetsClient",
         "GoogleSheetsWorkoutTests"
@@ -851,7 +858,7 @@
     {
       "path": "tests/test_workout_ux_hotfix.py",
       "lines": 489,
-      "sha256": "752f2318ae19b7f42ad62538cfed8e2be3ffc96ae45f02748a3d7525c8f90ae6",
+      "sha256": "2ee0791d2676b8197eeae8a4c42aeeeab45eea21bd35d5238dc9e0058f3d5913",
       "symbols": [
         "CheckedHTML",
         "WorkoutUXHotfixTests"

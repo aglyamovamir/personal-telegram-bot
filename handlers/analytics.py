@@ -146,12 +146,18 @@ async def show_progress(message, user_id, kind, anchor, period, *, expanded=Fals
         back = ('Упражнения', 'an:list:0')
     else:
         raise ValueError('Неверный раздел.')
+    rows = buttons.periods(f'an:{kind}:{anchor}', period, expanded=expanded)
+    if kind == 'ex' and records:
+        rows.append([('Все подходы', f'an:sets:{anchor}:{period}:0')])
+    rows += [[back], [('Закрыть', 'an:close')]]
+    controls = buttons.keyboard(rows)
+    # Текст доступен сразу, даже если построение или отправка PNG задерживается.
+    await send_text(message, text, controls, user_id=user_id)
     if redraw:
         try:
-            picture = await asyncio.to_thread(render_chart, records, title, exercise_label=label)
+            picture = await asyncio.wait_for(
+                asyncio.to_thread(render_chart, records, title, exercise_label=label), timeout=15)
             if picture:
-                if not chat.card(user_id, 'analytics-chart'):
-                    await chat.hide_card(message.bot, user_id, 'analytics-browser')
                 await chat.send_picture_card(message, user_id, 'analytics-chart', picture)
             else:
                 await chat.hide_card(message.bot, user_id, 'analytics-chart')
@@ -159,11 +165,7 @@ async def show_progress(message, user_id, kind, anchor, period, *, expanded=Fals
             logger.exception('Analytics preview unavailable (user %s)', user_id)
             await chat.hide_card(message.bot, user_id, 'analytics-chart')
             text += '\nГрафик сейчас недоступен.'
-    rows = buttons.periods(f'an:{kind}:{anchor}', period, expanded=expanded)
-    if kind == 'ex' and records:
-        rows.append([('Все подходы', f'an:sets:{anchor}:{period}:0')])
-    rows += [[back], [('Закрыть', 'an:close')]]
-    await send_text(message, text, buttons.keyboard(rows), user_id=user_id)
+            await send_text(message, text, controls, user_id=user_id)
 
 
 @router.callback_query(F.data.startswith('an:'))
@@ -258,8 +260,14 @@ async def analytics_callback(callback, state, user_id: int):
         else:
             raise ValueError('Кнопка устарела. Открой аналитику заново.')
     except (ValueError, IndexError, KeyError, sqlite3.Error) as error:
+        if not isinstance(error, ValueError):
+            logger.exception('Analytics data unavailable (action %s, user %s)', parts[1:2], user_id)
         text = str(error) if isinstance(error, ValueError) else 'Данные сейчас недоступны. Открой аналитику заново.'
         await send_text(callback.message, escape(text), buttons.keyboard([[('В аналитику', 'an:menu')]]), user_id=user_id)
+    except Exception:
+        logger.exception('Analytics callback failed (action %s, user %s)', parts[1:2], user_id)
+        await callback.message.answer('Не удалось открыть аналитику. Попробуй ещё раз.',
+                                     reply_markup=buttons.keyboard([[('В аналитику', 'an:menu')]]))
 
 
 @router.message(AnalyticsState.search, F.text.in_(MENU_TEXTS))

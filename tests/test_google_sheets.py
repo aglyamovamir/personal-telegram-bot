@@ -3,6 +3,7 @@ import copy
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import io
+import sqlite3
 import unittest
 import warnings
 from contextlib import redirect_stdout
@@ -30,6 +31,7 @@ class MemorySheetsClient(HTTPClient):
         self.reads = []
         self.writes = []
         self.fail_append_once = None
+        self.fail_delete_once = None
 
     @staticmethod
     def title(range_name):
@@ -71,7 +73,27 @@ class MemorySheetsClient(HTTPClient):
         return {}
 
     def batch_update(self, spreadsheet_id, body):
+        deleting = any('deleteDimension' in request for request in body['requests'])
+        if deleting and self.fail_delete_once == 'before':
+            self.fail_delete_once = None
+            raise TimeoutError('Google unavailable before deletion')
         self.formats.extend(copy.deepcopy(body['requests']))
+        for request in body['requests']:
+            if 'deleteDimension' in request:
+                grid = request['deleteDimension']['range']
+                title = list(self.rows)[grid['sheetId']]
+                del self.rows[title][grid['startIndex']:grid['endIndex']]
+            elif 'updateCells' in request:
+                update = request['updateCells']
+                start = update['start']
+                title = list(self.rows)[start['sheetId']]
+                row = self.rows[title][start['rowIndex']]
+                while len(row) <= start['columnIndex']:
+                    row.append('')
+                row[start['columnIndex']] = update['rows'][0]['values'][0]['userEnteredValue']['stringValue']
+        if deleting and self.fail_delete_once == 'after':
+            self.fail_delete_once = None
+            raise TimeoutError('Response lost after deletion')
         return {}
 
     def worksheet(self, title, sheet_id):
@@ -106,6 +128,113 @@ class GoogleSheetsWorkoutTests(TemporaryDatabaseTestCase):
             connection.execute('UPDATE workouts SET started_at=?,finished_at=? WHERE id=?',
                                (start, finish, wid))
         return wid
+
+    def deletion_history(self, wid):
+        self.client.rows['Workouts'][0] = ['workout_id', 'date']
+        self.client.rows['Sets'][0] = ['workout_id', 'date']
+        history = db.get_history_workout(self.user_id, wid)
+        return db.history_fingerprint(history)
+
+    def test_delete_only_selected_id_in_both_sheets_and_sqlite(self):
+        first, second = self.workout(), self.workout()
+        sheets.sync_workout(self.user_id, first)
+        sheets.sync_workout(self.user_id, second)
+        fingerprint = self.deletion_history(first)
+        self.client.rows['Workouts'].append([str(first) + '.0', 'duplicate'])
+        self.client.rows['Sets'].insert(2, [str(first) + ',0', 'legacy duplicate'])
+        before = copy.deepcopy(self.client.rows)
+        self.client.formats.clear()
+        sheets.delete_workout(self.user_id, first, fingerprint)
+        for title in ('Workouts', 'Sets'):
+            expected = [before[title][0]] + [row for row in before[title][1:] if sheets._sheet_id(row[0]) != first]
+            self.assertEqual(self.client.rows[title], expected)
+        self.assertEqual(db.get_recent_workouts(self.user_id)[0][0], second)
+        with self.assertRaises(db.WorkoutAccessError):
+            db.get_workout(self.user_id, first)
+        requests = [request['deleteDimension']['range'] for request in self.client.formats]
+        self.assertTrue(requests)
+        for sid in (0, 1):
+            indices = [r['startIndex'] for r in requests if r['sheetId'] == sid]
+            self.assertEqual(indices, sorted(indices, reverse=True))
+        self.assertFalse(sheets.safe_sync_workout(self.user_id, first))
+
+    def test_google_failure_preserves_local_workout_and_retry_is_safe(self):
+        for failure in ('before', 'after'):
+            with self.subTest(failure=failure):
+                wid = self.workout()
+                sheets.sync_workout(self.user_id, wid)
+                fingerprint = self.deletion_history(wid)
+                self.client.fail_delete_once = failure
+                with self.assertRaises(TimeoutError):
+                    sheets.delete_workout(self.user_id, wid, fingerprint)
+                self.assertIsNotNone(db.get_workout(self.user_id, wid)[3])
+                self.assertEqual(len(db.get_workout_sets(self.user_id, wid)), 2)
+                sheets.delete_workout(self.user_id, wid, fingerprint)
+                for title in ('Workouts', 'Sets'):
+                    self.assertFalse(any(sheets._sheet_id(row[0]) == wid for row in self.client.rows[title][1:]))
+
+    def test_database_failure_after_google_can_be_retried(self):
+        wid = self.workout()
+        sheets.sync_workout(self.user_id, wid)
+        fingerprint = self.deletion_history(wid)
+        with patch.object(db, 'delete_history_workout', side_effect=sqlite3.OperationalError('disk full')):
+            with self.assertRaises(sqlite3.Error):
+                sheets.delete_workout(self.user_id, wid, fingerprint)
+        self.assertIsNotNone(db.get_workout(self.user_id, wid)[3])
+        sheets.delete_workout(self.user_id, wid, fingerprint)
+        with self.assertRaises(db.WorkoutAccessError):
+            db.get_workout(self.user_id, wid)
+
+    def test_delete_refuses_wrong_owner_changed_facts_and_unknown_headers(self):
+        wid = self.workout()
+        sheets.sync_workout(self.user_id, wid)
+        history = db.get_history_workout(self.user_id, wid)
+        fingerprint = db.history_fingerprint(history)
+        with self.assertRaises(ValueError):
+            sheets.delete_workout(self.user_id, wid, fingerprint)
+        before = copy.deepcopy(self.client.rows)
+        self.deletion_history(wid)
+        with db._connection(True) as c:
+            c.execute('UPDATE workout_sets SET weight=63 WHERE workout_id=?', (wid,))
+        with self.assertRaises(db.WorkoutAccessError):
+            sheets.delete_workout(self.user_id, wid, fingerprint)
+        other = db.get_or_create_user(222, 222)['id']
+        with self.assertRaises(db.WorkoutAccessError):
+            sheets.delete_workout(other, wid, fingerprint)
+        self.assertEqual(self.client.rows['Workouts'][1:], before['Workouts'][1:])
+
+    def test_friend_deletion_does_not_access_owners_google_sheets(self):
+        other = db.get_or_create_user(222, 222)['id']
+        wid = db.create_workout(other, 'Personal')
+        db.save_set(other, wid, 'Squat', 1, 50, 8)
+        db.finish_workout(other, wid)
+        history = db.get_history_workout(other, wid)
+        sheets.get_sheet.reset_mock()
+        sheets.delete_workout(other, wid, db.history_fingerprint(history))
+        sheets.get_sheet.assert_not_called()
+
+    def test_failed_backup_never_deletes_google_rows(self):
+        wid = self.workout()
+        sheets.sync_workout(self.user_id, wid)
+        fingerprint = self.deletion_history(wid)
+        before = copy.deepcopy(self.client.rows)
+        with patch.object(db, 'backup_history_workout', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                sheets.delete_workout(self.user_id, wid, fingerprint)
+        self.assertEqual(self.client.rows, before)
+        self.assertIsNotNone(db.get_workout(self.user_id, wid)[3])
+
+    def test_delete_refreshes_daily_flag_only_when_last_workout_is_removed(self):
+        first, second = self.workout(), self.workout()
+        db.save_morning_metrics(self.user_id, '2026-11-19', '23:00', '07:00', 480, 80)
+        self.client.rows['Daily'] = [['date', 'sleep', '', '', '', '', '', 'workout', 'notes'],
+                                     ['19.11.2026', 'keep sleep', '', '', '', '', '', 'Да', 'keep note']]
+        for wid, expected in ((first, 'Да'), (second, 'Нет')):
+            sheets.sync_workout(self.user_id, wid)
+            sheets.delete_workout(self.user_id, wid, self.deletion_history(wid))
+            self.assertEqual(self.client.rows['Daily'][1][7], expected)
+            self.assertEqual(self.client.rows['Daily'][1][1], 'keep sleep')
+            self.assertEqual(self.client.rows['Daily'][1][8], 'keep note')
 
     def test_raw_numeric_payload_and_date_time_formats(self):
         wid = self.workout()

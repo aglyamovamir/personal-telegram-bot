@@ -1,6 +1,7 @@
 # Telegram-сценарии тренировки и истории: команды, кнопки, ввод и показ результата.
 # Сохранение и правила переходов — в database/sessions.py и database/db.py.
 from uuid import uuid4
+from html import escape
 import sqlite3
 import asyncio
 import logging
@@ -18,7 +19,7 @@ from workouts.parser import parse_exercise_input
 from workouts import presentation
 from handlers.daily import morning_start, evening_start
 from handlers.analytics import show_menu as show_analytics, send_completion_report
-from google_sheets import safe_sync_workout
+from google_sheets import safe_sync_workout, delete_workout as delete_workout_everywhere, export_enabled
 from scheduler import reschedule_notifications
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from handlers import unfinished_workout_views as unfinished_views
@@ -624,6 +625,7 @@ async def show_history_workout(callback, user_id, workout):
     rows = [[InlineKeyboardButton(text='Предыдущая', callback_data=older), InlineKeyboardButton(text='Следующая', callback_data=newer)],
             [InlineKeyboardButton(text='Другая дата', callback_data=f'hmonths:{group["key"]}:0')],
             [InlineKeyboardButton(text='Подробный разбор', callback_data=f'an:report:{workout[0]}')],
+            [InlineKeyboardButton(text='Удалить тренировку', callback_data=f'hdelete:{workout[0]}')],
             [InlineKeyboardButton(text='Типы тренировок', callback_data='historydays')],
             [InlineKeyboardButton(text='Закрыть', callback_data='an:close')]]
     await chat.hide_card(callback.bot, user_id, 'analytics-chart')
@@ -631,6 +633,64 @@ async def show_history_workout(callback, user_id, workout):
                          '\n\n'.join(presentation.completed_history_chunks(history)),
                          InlineKeyboardMarkup(inline_keyboard=rows), scope='analytics')
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith('hdelete:'))
+async def history_delete_prompt(callback, state, user_id: int):
+    try:
+        history = db.get_history_workout(user_id, int(callback.data.split(':')[1]))
+    except (ValueError, IndexError) as error:
+        text = str(error) if isinstance(error, db.WorkoutAccessError) else 'Открой историю заново.'
+        await callback.answer(text, show_alert=True)
+        return
+    token = uuid4().hex[:12]
+    await state.update_data(history_delete=dict(token=token, workout_id=history['workout_id'],
+                                              fingerprint=db.history_fingerprint(history)))
+    count = sum(len(item['sets']) for item in history['occurrences'])
+    text = (f"Удалить тренировку <b>{escape(history['day_name'])}</b> от "
+            f"{presentation.format_datetime(history['started_at'], history['timezone'])}?\n"
+            f"Упражнений: {len(history['occurrences'])} · подходов: {count}.\n\n"
+            'Она исчезнет из истории и расчётов прогресса. Отменить удаление в боте нельзя.')
+    if export_enabled(user_id):
+        text += '\nЕё строки в Google Sheets тоже будут удалены.'
+    controls = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='Да, удалить', callback_data=f'hconfirm:{token}')],
+        [InlineKeyboardButton(text='Оставить', callback_data=f'hkeep:{token}')]])
+    await chat.send_card(callback.message, user_id, 'analytics-browser', text, controls, scope='analytics')
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith('hconfirm:') | F.data.startswith('hkeep:'))
+async def history_delete_confirm(callback, state, user_id: int):
+    data = await state.get_data()
+    pending = data.get('history_delete', {})
+    if callback.data.split(':')[1] != pending.get('token'):
+        await callback.answer('Подтверждение устарело. Открой тренировку заново.', show_alert=True)
+        return
+    wid = pending['workout_id']
+    if callback.data.startswith('hkeep:'):
+        data.pop('history_delete', None)
+        await state.set_data(data)
+        await show_history_workout(callback, user_id, db.get_workout(user_id, wid))
+        return
+    await callback.answer('Удаляю тренировку…')
+    try:
+        await asyncio.to_thread(delete_workout_everywhere, user_id, wid, pending['fingerprint'])
+    except db.WorkoutAccessError as error:
+        data.pop('history_delete', None)
+        await state.set_data(data)
+        await callback.message.answer(str(error))
+        return
+    except Exception:
+        logger.exception('History deletion failed (workout %s)', wid)
+        await callback.message.answer('Не удалось завершить удаление. Тренировка остаётся в боте. '
+                                      'Проверь подключение Google Sheets и попробуй ещё раз.')
+        return
+    data.pop('history_delete', None)
+    await state.set_data(data)
+    await chat.hide_card(callback.bot, user_id, f'report:{wid}')
+    await show_history_days(callback.message, user_id)
+    await callback.message.answer('Тренировка удалена.')
 
 
 @router.callback_query(F.data.startswith('hbound:'))

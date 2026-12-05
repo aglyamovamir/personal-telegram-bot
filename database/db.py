@@ -4,6 +4,7 @@
 import os
 import sqlite3
 import json
+import hashlib
 from contextlib import contextmanager
 from datetime import date as Date, datetime, timezone
 from pathlib import Path
@@ -364,6 +365,40 @@ def get_history_workout(user_id, workout_id):
         return _history_workout(c, user_id, workout_id)
 
 
+def history_fingerprint(history):
+    return hashlib.sha256(json.dumps(history, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+
+
+def backup_history_workout(user_id, workout_id, expected_fingerprint):
+    """Фиксируем подтверждённые факты до удаления в Google и SQLite."""
+    with _connection(True) as c:
+        history = _history_workout(c, user_id, workout_id)
+        if history_fingerprint(history) != expected_fingerprint:
+            raise WorkoutAccessError('Тренировка изменилась. Подтвердите удаление заново.')
+        path = Path(DB_PATH).resolve()
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')
+        backup_path = path.with_name(f'{path.name}.before-delete-{workout_id}-{stamp}.backup')
+        # BEGIN IMMEDIATE исключает других писателей. Для backup нужно отдельное
+        # читающее соединение: backup пишущего ждал бы свою транзакцию.
+        with _connection() as source:
+            backup = sqlite3.connect(backup_path)
+            try:
+                source.backup(backup)
+            finally:
+                backup.close()
+    return history, backup_path
+
+
+def delete_history_workout(user_id, workout_id, expected_fingerprint):
+    with _connection(True) as c:
+        history = _history_workout(c, user_id, workout_id)
+        if history_fingerprint(history) != expected_fingerprint:
+            raise WorkoutAccessError('Тренировка изменилась. Подтвердите удаление заново.')
+        c.execute('DELETE FROM workout_sets WHERE workout_id=?', (workout_id,))
+        c.execute('DELETE FROM workouts WHERE id=? AND user_id=? AND finished_at IS NOT NULL',
+                  (workout_id, user_id))
+
+
 def get_previous_exercise_result(user_id, exercise_id):
     """Latest owned completed workout with actual facts for this catalog ID.
 
@@ -430,16 +465,15 @@ def update_daily_metric(user_id, date, field, value):
         return updated
 
 
-def has_workout_on_date(user_id, date):
+def has_workout_on_date(user_id, date, *, exclude_workout_id=None):
     target = Date.fromisoformat(date)
-    zone = ZoneInfo(get_user(user_id)['timezone'])
+    zone = get_user(user_id)['timezone']
     with _connection() as c:
-        rows = c.execute('SELECT started_at FROM workouts WHERE user_id=? AND finished_at IS NOT NULL', (user_id,)).fetchall()
+        rows = c.execute('''SELECT started_at FROM workouts WHERE user_id=? AND finished_at IS NOT NULL
+            AND (? IS NULL OR id!=?)''', (user_id, exclude_workout_id, exclude_workout_id)).fetchall()
     for (value,) in rows:
-        started = datetime.fromisoformat(value)
-        if started.tzinfo is None:
-            started = started.replace(tzinfo=zone)  # Preserved legacy wall-clock time.
-        if started.astimezone(zone).date() == target:
+        started, _ = local_datetime(value, zone)
+        if started and started.date() == target:
             return True
     return False
 

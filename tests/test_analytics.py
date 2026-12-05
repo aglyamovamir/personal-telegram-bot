@@ -1,5 +1,6 @@
 """Only temporary SQLite databases, fake Telegram and in-memory PNGs."""
 import asyncio
+import sqlite3
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from io import BytesIO
@@ -47,6 +48,75 @@ class AnalyticsDatabaseTests(TemporaryDatabaseTestCase):
         self.assertEqual(m['reps'], 42)
         self.assertEqual(m['maximum'], Decimal('16.5'))
         self.assertEqual(m['maximum_reps'], [4])
+
+    def test_history_deletion_keeps_backup_and_only_removes_selected_workout(self):
+        first = self.workout()
+        second = self.workout()
+        foreign = self.workout(user=self.friend)
+        active = self.workout(completed=False)
+        with db._connection() as c:
+            before = c.iterdump()
+            before = list(before)
+        history = db.get_history_workout(self.user_id, first)
+        _, backup_path = db.backup_history_workout(self.user_id, first, db.history_fingerprint(history))
+        db.delete_history_workout(self.user_id, first, db.history_fingerprint(history))
+        with sqlite3.connect(backup_path) as backup:
+            self.assertEqual(list(backup.iterdump()), before)
+        self.assertEqual(set(facts.load(self.user_id)['records']), {second})
+        self.assertEqual(db.get_active_workout(self.user_id)[0], active)
+        self.assertIsNotNone(db.get_workout(self.friend, foreign)[3])
+        with db._connection() as c:
+            self.assertFalse(c.execute('SELECT 1 FROM workout_sets WHERE workout_id=?', (first,)).fetchone())
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_history_deletion_refuses_foreign_active_and_changed_facts(self):
+        own = self.workout()
+        other = self.workout(user=self.friend)
+        active = self.workout(completed=False)
+        history = db.get_history_workout(self.user_id, own)
+        with db._connection(True) as c:
+            c.execute('UPDATE workout_sets SET weight=51 WHERE workout_id=?', (own,))
+        for wid in (own, other, active, 99999):
+            with self.subTest(wid=wid), self.assertRaises(db.WorkoutAccessError):
+                db.delete_history_workout(self.user_id, wid, db.history_fingerprint(history))
+        self.assertEqual(list(self.db_path.parent.glob('*.backup')), [])
+        self.assertEqual(len(db.get_workout_sets(self.user_id, own)), 1)
+
+    def test_history_deletion_rolls_back_sets_if_workout_delete_fails(self):
+        wid = self.workout()
+        history = db.get_history_workout(self.user_id, wid)
+        with db._connection(True) as c:
+            c.execute("CREATE TRIGGER refuse_delete BEFORE DELETE ON workouts BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.delete_history_workout(self.user_id, wid, db.history_fingerprint(history))
+        self.assertEqual(db.get_history_workout(self.user_id, wid), history)
+
+    def test_history_deletion_cascades_snapshot_without_rewinding_program(self):
+        session = sessions.start_day(self.user_id)
+        wid = session['workout_id']
+        sessions.complete_exercise(self.user_id, wid, session['revision'],
+                                   [dict(weight=50, reps=8, is_warmup=False)])
+        db.finish_workout(self.user_id, wid)
+        program = programs.get_active_program(self.user_id)
+        history = db.get_history_workout(self.user_id, wid)
+        db.delete_history_workout(self.user_id, wid, db.history_fingerprint(history))
+        self.assertEqual(programs.get_active_program(self.user_id), program)
+        with db._connection() as c:
+            for table in ('workout_sessions', 'workout_set_occurrences'):
+                self.assertIsNone(c.execute(f'SELECT 1 FROM {table} WHERE workout_id=?', (wid,)).fetchone())
+
+    def test_backup_failure_leaves_history_intact(self):
+        wid = self.workout()
+        history = db.get_history_workout(self.user_id, wid)
+        connect = sqlite3.connect
+        def full_disk(path, *args, **kwargs):
+            if str(path).endswith('.backup'):
+                raise sqlite3.OperationalError('disk full')
+            return connect(path, *args, **kwargs)
+        with patch('database.db.sqlite3.connect', side_effect=full_disk):
+            with self.assertRaises(sqlite3.Error):
+                db.backup_history_workout(self.user_id, wid, db.history_fingerprint(history))
+        self.assertEqual(db.get_history_workout(self.user_id, wid), history)
 
     def test_all_maximum_weight_repetitions_remain_visible(self):
         wid = self.workout(sets=((60, 10, False), (70, 8, False), (70, 7, False), (70, 6, False)))
@@ -249,6 +319,96 @@ class AnalyticsHandlerTests(TelegramTestCase):
     def current_buttons(self):
         message = next(r for r in reversed(self.session.requests) if isinstance(r, SendMessage) and r.reply_markup)
         return [button for row in message.reply_markup.inline_keyboard for button in row]
+
+    async def test_exercise_button_shows_text_before_slow_chart(self):
+        import threading
+        self.workout()
+        await self.click(111, 'an:list:0')
+        selected = next(b.callback_data for b in self.current_buttons() if b.callback_data.startswith('an:ex:'))
+        began = threading.Event()
+        release = threading.Event()
+        def delayed(*args, **kwargs):
+            began.set()
+            release.wait(5)
+            return b'png'
+        self.session.requests.clear()
+        with patch('handlers.analytics.render_chart', side_effect=delayed):
+            click = asyncio.create_task(self.click(111, selected))
+            try:
+                await asyncio.wait_for(asyncio.to_thread(began.wait, 2), timeout=3)
+                self.assertTrue(began.is_set())
+                self.assertIn('Лучший день', self.texts())
+                self.assertIn('Все подходы', {b.text for b in self.current_buttons()})
+                self.assertFalse(click.done())
+            finally:
+                release.set()
+                await click
+        self.assertTrue(any(isinstance(r, SendPhoto) for r in self.session.requests))
+
+    async def test_exercise_render_failure_keeps_facts_and_workout_links(self):
+        self.workout()
+        eid = facts.available_exercises(facts.load(self.uid))[0]['id']
+        with patch('handlers.analytics.render_chart', side_effect=RuntimeError('renderer failed')):
+            await self.click(111, f'an:ex:{eid}:0')
+        self.assertIn('График сейчас недоступен', self.texts())
+        sets = next(b.callback_data for b in self.current_buttons() if b.text == 'Все подходы')
+        await self.click(111, sets)
+        self.assertIn('Рабочий: 50 кг × 8', self.texts())
+
+    async def test_unexpected_exercise_error_returns_message_and_logs_cause(self):
+        self.workout()
+        eid = facts.available_exercises(facts.load(self.uid))[0]['id']
+        with patch('handlers.analytics.view.exercise_summary', side_effect=TypeError('bad data')):
+            with self.assertLogs('handlers.analytics', level='ERROR'):
+                await self.click(111, f'an:ex:{eid}:0')
+        self.assertIn('Не удалось открыть аналитику', self.texts())
+
+    async def test_delete_dated_history_cancel_confirm_and_double_press(self):
+        first, second = self.workout(), self.workout()
+        group = db.get_history_days(self.uid)[0]
+        local, _ = view.local_datetime(db.get_workout(self.uid, first)[2], 'Europe/Moscow')
+        await self.click(111, f'hdates:{group["key"]}:{local:%Y-%m}:0')
+        choices = [b.callback_data for b in self.current_buttons() if b.callback_data.startswith('history:')]
+        self.assertEqual(set(choices), {f'history:{first}', f'history:{second}'})
+        await self.click(111, f'history:{first}')
+        await self.click(111, self.last_control(111, 'hdelete'))
+        await self.click(111, self.last_control(111, 'hkeep'))
+        self.assertEqual(len(facts.load(self.uid)['records']), 2)
+        await self.click(111, f'hdelete:{first}')
+        confirm = self.last_control(111, 'hconfirm')
+        await self.click(111, confirm)
+        self.assertEqual(set(facts.load(self.uid)['records']), {second})
+        await self.click(111, confirm)
+        self.assertEqual(set(facts.load(self.uid)['records']), {second})
+
+    async def test_history_delete_preserves_active_input_and_rejects_wrong_user(self):
+        wid = self.workout()
+        await self.click(111, 'nextday')
+        data = await self.context(111).get_data()
+        current = await self.context(111).get_state()
+        await self.click(111, f'hdelete:{wid}')
+        confirm = self.last_control(111, 'hconfirm')
+        await self.click(222, confirm)
+        self.assertIsNotNone(db.get_workout(self.uid, wid)[3])
+        await self.click(222, f'hdelete:{wid}')
+        self.assertFalse(any(b.callback_data.startswith('hconfirm:') for r in self.session.requests
+                             if isinstance(r, SendMessage) and r.chat_id == 222 and r.reply_markup
+                             for row in r.reply_markup.inline_keyboard for b in row))
+        await self.click(111, confirm)
+        self.assertEqual(await self.context(111).get_data(), data)
+        self.assertEqual(await self.context(111).get_state(), current)
+
+    async def test_history_delete_rejects_old_confirmation_and_changed_workout(self):
+        first, second = self.workout(), self.workout()
+        await self.click(111, f'hdelete:{first}')
+        old = self.last_control(111, 'hconfirm')
+        await self.click(111, f'hdelete:{second}')
+        await self.click(111, old)
+        current = self.last_control(111, 'hconfirm')
+        with db._connection(True) as c:
+            c.execute('UPDATE workout_sets SET reps=9 WHERE workout_id=?', (second,))
+        await self.click(111, current)
+        self.assertEqual(set(facts.load(self.uid)['records']), {first, second})
 
     async def test_history_reopens_at_bottom_and_browses_one_card(self):
         first = self.workout()
