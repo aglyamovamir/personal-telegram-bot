@@ -1,11 +1,11 @@
 {
-  "snapshot_date": "2026-11-29",
+  "snapshot_date": "2026-12-05",
   "scope": "Python application, administrative tools, and tests; excludes .venv and caches",
   "files": [
     {
       "path": "access.py",
-      "lines": 94,
-      "sha256": "b9b2018040923acfab206f196cb56600f9a15bcc2a99111bbdec2525d9e5252f",
+      "lines": 96,
+      "sha256": "4e20a2f9ab2f404548badd32b5449d02606e5dd9405f9a146a1e3b69fce310d0",
       "symbols": [
         "open_registration_enabled",
         "allowed_telegram_ids",
@@ -14,8 +14,8 @@
     },
     {
       "path": "chat.py",
-      "lines": 147,
-      "sha256": "eb388690c6926f949d0f7e93f16ea10e1f63c78bbc803b02294c6ecb98096070",
+      "lines": 193,
+      "sha256": "986d60bfe2e15955ee6ea36037f23dd52ae2b5f07d93a955113f7ec5f1feba71",
       "symbols": [
         "activate",
         "reset",
@@ -25,6 +25,7 @@
         "card",
         "save_card",
         "send_card",
+        "send_picture_card",
         "hide_message",
         "hide_card",
         "cleanup"
@@ -32,8 +33,8 @@
     },
     {
       "path": "database/analytics.py",
-      "lines": 308,
-      "sha256": "afa4a26ebf8f8dfa5d15248abcf046051a6d255c2f405c61400dfa5a8e4e62df",
+      "lines": 326,
+      "sha256": "f93d2e72e92a55bbf95d67a8656d63512064602524085deed3a78165dd994304",
       "symbols": [
         "number",
         "measures",
@@ -45,6 +46,7 @@
         "available_exercises",
         "exercise_for",
         "weight_label",
+        "parse_period",
         "period_records",
         "exercise_records",
         "assisted",
@@ -62,7 +64,7 @@
     {
       "path": "database/catalog.py",
       "lines": 237,
-      "sha256": "e7127329dcfb95bd2df72435a23e60579123bb494a3e8cbd2d175e16f8c74c58",
+      "sha256": "1cf9946a0260ce1ef00f9c09a080856eb8eb07e6a0494ec6f9b9f8c5548bdf87",
       "symbols": [
         "normalize",
         "russian_name",
@@ -78,13 +80,13 @@
     {
       "path": "database/catalog_localization.py",
       "lines": 635,
-      "sha256": "ce7809be1efecab2fe5139892175e792b7bd251c133346572bc95b0fb69a77d0",
+      "sha256": "f38a4e4c0a92c957e25fb1072b490f86634b42eca1f8a66e2a4d9e62c73436d6",
       "symbols": []
     },
     {
       "path": "database/db.py",
-      "lines": 527,
-      "sha256": "097a1d7e291ba8ee2a996e182332a00107999dab8299f9c156b822b6ed6acab4",
+      "lines": 539,
+      "sha256": "fdacfede09041e4a630153b9f3df07996663efa9b7f89eccb43e90bacf5ed3d5",
       "symbols": [
         "WorkoutAccessError",
         "get_connection",
@@ -136,7 +138,7 @@
     {
       "path": "database/import_legacy_program.py",
       "lines": 46,
-      "sha256": "22cbbde43835ead322dfa4dd46ec3050285a7dd254e11ee61e3ecab6d8fdf1af",
+      "sha256": "28bd3c51567018efdb024cfd84fc33d32ee7a6281b21f1a6ec3cb2b4a619aa67",
       "symbols": [
         "import_legacy_program",
         "main"
@@ -145,7 +147,7 @@
     {
       "path": "database/metrics.py",
       "lines": 307,
-      "sha256": "cd5c22fdc8790939a18393155753f66cb35d67e843b0f22391568cf9e2e17f93",
+      "sha256": "384967a50f71a310c9cbdb77b26655b981fb5d6c939f779f10f17b9805d1d94b",
       "symbols": [
         "available",
         "rows",
@@ -171,7 +173,7 @@
     {
       "path": "database/migrations.py",
       "lines": 156,
-      "sha256": "8bf5c39ddfff3028bbbfa8a0ac1d9626436f7c52a8309715890d028aedbbb4cb",
+      "sha256": "b2fab72ff04a9f967742e97a1d3228a986985d082c98ebb6a192cd23d2b94824",
       "symbols": [
         "_check",
         "_rebuild",
@@ -182,7 +184,7 @@
     {
       "path": "database/migrations_v2.py",
       "lines": 121,
-      "sha256": "59866b1011864dd7451bf6a7787fb15b32aff6c426a26181964072522c690f08",
+      "sha256": "e371789cbb1ef6c7316e75f2cd28e8976eaa5228c51e33657dffdd89cc8a569a",
       "symbols": [
         "_validate_tables",
         "migrate_v2",
@@ -192,7 +194,7 @@
     {
       "path": "database/migrations_v3.py",
       "lines": 50,
-      "sha256": "79f3b9b6e60029af692e99692725ddefbfbf89083c194b50b9359160148d5415",
+      "sha256": "d400138323586c35a11a5617646409bdc7f3c8ac8620e13b86ecd5e220892a18",
       "symbols": [
         "migrate_v3",
         "main"
@@ -201,7 +203,7 @@
     {
       "path": "database/migrations_v4.py",
       "lines": 72,
-      "sha256": "418967304508dc2bd1c06e2db37bf64a7e49cc35827fce7656ddc1096380777f",
+      "sha256": "366064173ee307e082eb028942c0cf9adf98359b9dfd1d76eab9326381be1ebc",
       "symbols": [
         "migrate_v4",
         "main"
@@ -210,7 +212,7 @@
     {
       "path": "database/migrations_v5.py",
       "lines": 167,
-      "sha256": "5665b334c5c8cb842e4c23dbfffe05ad5b9f3d901b43f65d08b13d91ca8e7cd5",
+      "sha256": "46f792a5c36e4a10fdb86caa459e34b654689d81b5bf6130aa394a6dddda09bc",
       "symbols": [
         "legacy_fingerprints",
         "migrate_v5",
@@ -221,7 +223,7 @@
     {
       "path": "database/programs.py",
       "lines": 234,
-      "sha256": "734de96b96a7a6441f0bb29d866d53f92e360f9eb696ef0a44c6f1d3494a5893",
+      "sha256": "b9192e708ebb1829487924444959730e9b58735d1fe0f864c9551f67f23278c2",
       "symbols": [
         "ProgramAccessError",
         "_program",
@@ -247,7 +249,7 @@
     {
       "path": "database/sessions.py",
       "lines": 279,
-      "sha256": "439983c1a505bb0c404f47482430aba3589214e22452cd9b534ba30aaf6067d6",
+      "sha256": "cc0b52c8412be8351bceec174a56ee1bedbb2af9b9a6e86bf2a761978bcf6c9f",
       "symbols": [
         "_dump",
         "_session",
@@ -289,7 +291,7 @@
     {
       "path": "google_sheets.py",
       "lines": 611,
-      "sha256": "f86b4eb5fe72e34def6d1a3edf08632d6f6ebef862fa99707551c59729a9647d",
+      "sha256": "81c7f80e9ca50db0d25f6046fc77c5bd9a1708db50fd9e446bd2219fb385ff24",
       "symbols": [
         "get_sheet",
         "minutes_to_time",
@@ -312,25 +314,29 @@
     },
     {
       "path": "handlers/analytics.py",
-      "lines": 227,
-      "sha256": "2af1cee6213b8826f6532540b989c6626750b37456972983515251227cb587ae",
+      "lines": 314,
+      "sha256": "d3e2802d988383cf8bb58776401052592b3e299f84c3ef67a19bf17d69bad931",
       "symbols": [
         "AnalyticsState",
+        "clear_input",
+        "close_analytics",
         "show_menu",
         "send_text",
         "send_chart",
         "send_completion_report",
         "page_number",
         "show_exercises",
+        "show_progress",
         "analytics_callback",
         "leave_analytics_search",
-        "analytics_search"
+        "analytics_search",
+        "analytics_period"
       ]
     },
     {
       "path": "handlers/daily.py",
       "lines": 663,
-      "sha256": "9afef78cc48e72ee2f6dc63b0a22dcf7e7286ad9fdf82e6ef8c60b2076a02e99",
+      "sha256": "bd4a578705f865ecb44ee3a809ecc2f3adf61f1d7c50f58743a11a6605300302",
       "symbols": [
         "parse_clock_time",
         "parse_duration_minutes",
@@ -364,7 +370,7 @@
     {
       "path": "handlers/program_editor.py",
       "lines": 539,
-      "sha256": "72a55020949060e31521ea1be178169279ccdc7a3e51b202c7608fdf3a109251",
+      "sha256": "c94b9b14a3d2a5ee48011e1215e443da0d943167e8877a877a2662d18f5928f9",
       "symbols": [
         "render",
         "clean_editor",
@@ -400,7 +406,7 @@
     {
       "path": "handlers/program_editor_views.py",
       "lines": 173,
-      "sha256": "cc71c1ecd47559d045943f048f8455cb87800fd58a1f284270fff271c14144dd",
+      "sha256": "e3e19a5850257e16d0b0f5c5f15a4abd72db98ee83ef9647e612b098738f3a36",
       "symbols": [
         "button",
         "page_slice",
@@ -420,9 +426,11 @@
     },
     {
       "path": "handlers/start.py",
-      "lines": 793,
-      "sha256": "1850300fc9da33e11097fe9aa870abce2d1adba7c8920a35bb5cdee366244e90",
+      "lines": 840,
+      "sha256": "3af4331705161595ffed66eb6387663f8a8a15c3ed1a00a4d13aee63769976aa",
       "symbols": [
+        "export_finished_workout",
+        "finish_exports",
         "instructions_command",
         "help_command",
         "format_exercise_sets",
@@ -474,7 +482,7 @@
     {
       "path": "handlers/today.py",
       "lines": 13,
-      "sha256": "9a8508d65e1ac4af1d649fc3cf5f62d191d1de2037254cab61a23cf8be9f1f6d",
+      "sha256": "07f118a8ebf4c7db12bcb12268f4d6154c79a3560b1759dfdafb95e930e81cda",
       "symbols": [
         "today_handler"
       ]
@@ -482,7 +490,7 @@
     {
       "path": "handlers/unfinished_workout_views.py",
       "lines": 106,
-      "sha256": "a2b4af7d3f28628c5788c56521b2c1ffa1fae9a7cb21bf69939f8b4fa9cb664b",
+      "sha256": "296e04ea46ba648abe13dcf98d55dd1ff663c65497a46ae5135c8ab2028900e4",
       "symbols": [
         "plural",
         "elapsed_since",
@@ -498,7 +506,7 @@
     {
       "path": "handlers/workout_navigation.py",
       "lines": 37,
-      "sha256": "66e3fb31abf87ec20956557cf22bd9dbb3fa7488ef925d94f32f302f5a4841b9",
+      "sha256": "42741788758d93849f00ce3be98d1c754b360a6322c3dd038bd0f45e8af6f2d7",
       "symbols": [
         "park_workout_state",
         "clear_workout_state"
@@ -507,7 +515,7 @@
     {
       "path": "import_exercises.py",
       "lines": 180,
-      "sha256": "b36ee72ceee10d8b520267e56cbda2ba602352a859f5342999e0e1b49f818938",
+      "sha256": "b85d615b5c93219e35645f4a57d17119890e5be5c30f6f204709c0953d4f80eb",
       "symbols": [
         "main"
       ]
@@ -515,7 +523,7 @@
     {
       "path": "import_workouts.py",
       "lines": 488,
-      "sha256": "5fd2b86397ceb8af86246295ca05d75b52f8a0178689cc65edceba84fb9054fe",
+      "sha256": "0baf73f6fdc0fc05b18fca31bbf53a2197746c26020165863936594f7280a5c2",
       "symbols": [
         "import_workout",
         "main"
@@ -523,8 +531,8 @@
     },
     {
       "path": "keyboards/analytics.py",
-      "lines": 56,
-      "sha256": "161ff3d7a2ffc3ef2dcaac1a9d3c288bdb3ca979b2c96f2f442bf66e872e6556",
+      "lines": 62,
+      "sha256": "a0d64f5221543095f00ad3d810bf3a8887e9572a1cba8929e153d62f0faf5c56",
       "symbols": [
         "keyboard",
         "menu",
@@ -537,13 +545,13 @@
     {
       "path": "keyboards/main_menu.py",
       "lines": 19,
-      "sha256": "fe16db4122bbfa283f4acb5843ee791107f99facffb443ac3195cf2d9a0f3b14",
+      "sha256": "d9d493e8fe5faa9b0260ad1809a9ba86f5ecee885287ec17d3099472c276debf",
       "symbols": []
     },
     {
       "path": "keyboards/program_editor.py",
       "lines": 22,
-      "sha256": "5f7b435a6a843c24c56e1c9b9064a19887deec75f522f383aa0852d8d74a0445",
+      "sha256": "d3ea8566163785a34a5bf32a9b71df8125a67c58b1276f22f2a7d8352fd0f9e6",
       "symbols": [
         "editor_keyboard"
       ]
@@ -551,7 +559,7 @@
     {
       "path": "keyboards/workout_menu.py",
       "lines": 46,
-      "sha256": "ef96fccb92dd71d31ae9cedb6013a144eb5fc43db846d4572228b8e50aae70ac",
+      "sha256": "c64e2a36eb578460c60a7547e002d973bc846800092789daf46f37e87e9ace2f",
       "symbols": [
         "workout_menu",
         "workout_controls",
@@ -561,8 +569,8 @@
     },
     {
       "path": "main.py",
-      "lines": 82,
-      "sha256": "3fcbcd7f333cab3e3ce8b611ecf2bbdbd957ff05f48635f0174eea36c508d263",
+      "lines": 85,
+      "sha256": "1cee88079430584a11d7fa8e398222e98488b945ba9ec946e65e6e5da6d7df8c",
       "symbols": [
         "prepare_release_database",
         "main"
@@ -570,10 +578,11 @@
     },
     {
       "path": "scheduler.py",
-      "lines": 59,
-      "sha256": "a1e3813e8e508ab277fe860d88b5c87ef4a5bbf8b09e6da5a06fa13266cf73c0",
+      "lines": 99,
+      "sha256": "1d746c93b50470b9b1d4effee381c24e704f6b85500f98007581fa0ec5500b8c",
       "symbols": [
         "send_reminder",
+        "send_due_reminders",
         "reschedule_notifications",
         "schedule_all_notifications"
       ]
@@ -581,7 +590,7 @@
     {
       "path": "states/daily.py",
       "lines": 22,
-      "sha256": "c5c61b0977af8bb448f68a566d94d26d8fcc2c546ac16ebb7fedb56abdfc50a6",
+      "sha256": "cd1b5edfb7efc4761376521621c350b7796589773c4718fcac34e361130c4fee",
       "symbols": [
         "DailySurveyState",
         "MetricSettingsState",
@@ -592,7 +601,7 @@
     {
       "path": "states/program_editor.py",
       "lines": 12,
-      "sha256": "341d84cb63388a9d82c43bf402ecb6d1106e3035f40c5357ab6ba08ec7cc6aca",
+      "sha256": "e7e319758efff6c3191663ef3ef8f397efdaf202ba4d3d3f30937b5e092c3507",
       "symbols": [
         "WeeklyGoalState",
         "ProgramEditor"
@@ -601,7 +610,7 @@
     {
       "path": "states/workout.py",
       "lines": 9,
-      "sha256": "72224ea53f8842b3e0eb474768eb035c30923aaf24a104d813bcac21e1ecebce",
+      "sha256": "f173958d48bee56a277b31f4cdedbd5f387b7161e1067e9b36365231fce84227",
       "symbols": [
         "WorkoutState"
       ]
@@ -609,7 +618,7 @@
     {
       "path": "tests/legacy_schema.py",
       "lines": 149,
-      "sha256": "94c9b9efb2ef9be52a79235b94ea39206fae2ec8567c0bbf829143c93a7260e6",
+      "sha256": "01fe23af87a2507c2f792cb12cace65b706b8211da1bb5ad5bbb0ac864f306b6",
       "symbols": [
         "create_legacy_database"
       ]
@@ -617,7 +626,7 @@
     {
       "path": "tests/program_fixtures.py",
       "lines": 19,
-      "sha256": "45b072dff7b79856f9eefa0cc88d85948ba21f5dd9078750570c24f9f2118800",
+      "sha256": "2120c245cd1b6459c95b10383a2dcdb9d9efb287595d72cc6e30a4b18d739af6",
       "symbols": [
         "seed_catalog",
         "friend_program"
@@ -625,8 +634,8 @@
     },
     {
       "path": "tests/test_analytics.py",
-      "lines": 357,
-      "sha256": "d1f44d20750040457fc59edd3e0f67cf12d30d9d0d620c7560f0e1d01affd203",
+      "lines": 657,
+      "sha256": "c6424f9d592efbf85d96afed5d2a904dddee1716dbc0b2105a215c6b1b88d842",
       "symbols": [
         "AnalyticsDatabaseTests",
         "AnalyticsHandlerTests"
@@ -635,7 +644,7 @@
     {
       "path": "tests/test_catalog_search.py",
       "lines": 184,
-      "sha256": "907d1750d3d9ae887b7678aab5c49c79bfdc943f4f4567566cc260d8ab55d6f4",
+      "sha256": "d897ec90030e59b75dbc3bcbd5b7ae0a45b1c90c72e6c101b321ee516d7fdca8",
       "symbols": [
         "CatalogSearchTests"
       ]
@@ -643,7 +652,7 @@
     {
       "path": "tests/test_catalog_ux.py",
       "lines": 188,
-      "sha256": "c7ceffc7ca80f9559d7fa120e5d08834063b0738ae7bd5be2da6d1ebf44cae5d",
+      "sha256": "e58f90af14a55104c06040286a31a5461a91958afbdde4f268c36e28ec67074c",
       "symbols": [
         "CatalogUXTests"
       ]
@@ -651,7 +660,7 @@
     {
       "path": "tests/test_daily_sheets.py",
       "lines": 186,
-      "sha256": "b867a5fef9694e5376ec9b43a4d552146c9af3ff21ce3cece97d3dcf983038f0",
+      "sha256": "809dbbb87dbe554909fdd927784a1d344180c30aa98f744cc0106f317660fcc2",
       "symbols": [
         "DailySheetsTests"
       ]
@@ -659,7 +668,7 @@
     {
       "path": "tests/test_database.py",
       "lines": 70,
-      "sha256": "ed0520fe87e03f8c6a6c3b1bd553e300986ccda8bdd8fc910058a1f664e1b118",
+      "sha256": "db61a08b23ad63cf8603af0b8e7dcc18a94355c52dbe9c352bd833ed1aa5acf9",
       "symbols": [
         "TemporaryDatabaseTestCase",
         "DatabaseSmokeTests"
@@ -668,7 +677,7 @@
     {
       "path": "tests/test_editor.py",
       "lines": 466,
-      "sha256": "3509da5c151984658bb3c60fb92d95a4861421d5f3c55c83268a0909ccd1f627",
+      "sha256": "96d7ae9990d7ecdb8c0bd475547f1baa662def3fce1e05d67f56006e86e42f2b",
       "symbols": [
         "EditorTestCase",
         "EditorTests",
@@ -687,18 +696,19 @@
     },
     {
       "path": "tests/test_handlers.py",
-      "lines": 369,
-      "sha256": "affea8de35dcf6104651a13bcdf58f37209e6f7f50d147b7290cac860fbe7eda",
+      "lines": 490,
+      "sha256": "9d7d4f0434c025f587bddd7296b96cd197f7a40512bb4eef442518ec4576d731",
       "symbols": [
         "FakeSession",
         "TelegramTestCase",
-        "HandlerTests"
+        "HandlerTests",
+        "ReminderTests"
       ]
     },
     {
       "path": "tests/test_metric_flows.py",
       "lines": 309,
-      "sha256": "04f99ab7e5cf0e25b2d6030a4cd3076f40ae1e7ab978de506d9a92b19e288ec7",
+      "sha256": "022b159449414e2fb564eec4f3c7be45d34ebcc7f4ccc2989d37318ac3c3ee74",
       "symbols": [
         "MetricFlowTests"
       ]
@@ -706,15 +716,15 @@
     {
       "path": "tests/test_migrations.py",
       "lines": 174,
-      "sha256": "b3204e711ebca31fd2519a0d2d7862a313049bdcbb86471b828ba42f65d52686",
+      "sha256": "fdee6ee2e61af04c05df0ee640a29347a3e9087248b5f1ed37e8d235a7794c12",
       "symbols": [
         "MigrationTests"
       ]
     },
     {
       "path": "tests/test_multiuser.py",
-      "lines": 228,
-      "sha256": "a6797bf3171e040bbba3aa3438baf536754be0ae1c2c15ba1a765f4b7c346516",
+      "lines": 230,
+      "sha256": "ba90d69e64383c2c7a324c62fd9959f73814e56e4f392964ca9a1f2ba746859c",
       "symbols": [
         "MultiuserTests"
       ]
@@ -730,7 +740,7 @@
     {
       "path": "tests/test_personal_metrics.py",
       "lines": 260,
-      "sha256": "6ec5080f46085ac8d2411174c3a17fb47d5ffb9e48a114109fb20041b2533f2f",
+      "sha256": "38696ea4577371265a618c9d147733dbe67208e4deb9ae8ba797192be257ab2a",
       "symbols": [
         "PersonalMetricsTests",
         "ReleasePreparationTests"
@@ -739,7 +749,7 @@
     {
       "path": "tests/test_program_ux_integration.py",
       "lines": 112,
-      "sha256": "bba32a6f40eb936a42a5a6dbcdbe4a17ca91b72fd1e6f72a42132eede476d092",
+      "sha256": "683e7a114e26b7d3c8292ed7adfd9107dca620b30a0af2195213d5be2e2bfe07",
       "symbols": [
         "ProgramWorkoutIntegrationTests"
       ]
@@ -747,7 +757,7 @@
     {
       "path": "tests/test_programs.py",
       "lines": 288,
-      "sha256": "defcb1e55ee7ce10307f2e611cf536d35c92eefe27536ca660eb4cf564ede18c",
+      "sha256": "9406ec647209eecb29796c16f668e022dd5c5fb911c5d00323b9bdbf3da74843",
       "symbols": [
         "document",
         "ProgramTests",
@@ -757,7 +767,7 @@
     {
       "path": "tests/test_release_hotfix.py",
       "lines": 170,
-      "sha256": "e42b8876c4331dee584fdfe78214a7930ec17f57338eba51ab39259869c21a76",
+      "sha256": "343956d390408b1ef78ed0b96a3ac947c4cf06be0741611bf4fcfb4ac9fe3820",
       "symbols": [
         "ReleaseHotfixTests"
       ]
@@ -776,7 +786,7 @@
     {
       "path": "tests/test_simple_flows.py",
       "lines": 60,
-      "sha256": "2e784d7d0870bf15d794a08cf93b707d87887d8e50c9c6176eb7b96210dbefab",
+      "sha256": "b4541486e384df5d39cf5b0cb7bd3050f1b259b0e0434473d120823c6513f672",
       "symbols": [
         "SimpleCreationTests",
         "CorrectionCompatibilityTests"
@@ -784,8 +794,8 @@
     },
     {
       "path": "tests/test_simple_programs.py",
-      "lines": 193,
-      "sha256": "6de35b78b3229b43853be67f769ce0c78cd51777ae26b36361cf82313000d098",
+      "lines": 194,
+      "sha256": "22f2e548245d14ce7b0992d1b839c29911c0f5dcd4b180981d05e0c0eea058be",
       "symbols": [
         "simple_days",
         "PlanTestCase",
@@ -797,7 +807,7 @@
     {
       "path": "tests/test_unfinished_workout.py",
       "lines": 231,
-      "sha256": "60ef0cede431681f2f6d8791e11f7b5f2baea70969ea765e4ffebaf6815184cb",
+      "sha256": "8cbee8c5988d646205d5bc5a848d4ba0fbc941f43893bbc9d6c774f68054d779",
       "symbols": [
         "UnfinishedWorkoutTests"
       ]
@@ -805,7 +815,7 @@
     {
       "path": "tests/test_workout_corrections.py",
       "lines": 258,
-      "sha256": "9f45e7c74a485f26b0075e25e8f1f1d243708d5c1d156ef916c5fada3e66f547",
+      "sha256": "e066cba50f0ce6be4dc8630ef3575144f4c60c4b156c0df6891645ff3f7f7f78",
       "symbols": [
         "CorrectionDatabaseTests",
         "WorkoutActionTests"
@@ -814,7 +824,7 @@
     {
       "path": "tests/test_workout_presentation.py",
       "lines": 187,
-      "sha256": "1d894f88a1010b80220f92e109dd9d40a81af5386b7aa5ad06bc774e763db604",
+      "sha256": "fdaeac84c96022a4f070d5854af4ae7284b08a9787baadf2b24b191dcdf44ae6",
       "symbols": [
         "actual",
         "plain",
@@ -824,8 +834,8 @@
     },
     {
       "path": "tests/test_workout_progress.py",
-      "lines": 175,
-      "sha256": "82d6b4d5ba2de76dec0d1e8e3acc2689e73531a5b0119eba5b521704b0c107f0",
+      "lines": 234,
+      "sha256": "c48da7389f5515f3e30c4916077c08f2ac8b66ddc0eba8aa37f9f05fe6ea37eb",
       "symbols": [
         "WorkoutProgressTests"
       ]
@@ -833,7 +843,7 @@
     {
       "path": "tests/test_workout_ux_database.py",
       "lines": 180,
-      "sha256": "8bd34a78341a2af64cec586acddc7d0d98bb46fd923588b58616c60492fa0656",
+      "sha256": "0007a4b4a2409da4435abe442fb5ec9e8af0730e579272db628d6a9e390495cd",
       "symbols": [
         "WorkoutUxDatabaseTests"
       ]
@@ -841,7 +851,7 @@
     {
       "path": "tests/test_workout_ux_hotfix.py",
       "lines": 489,
-      "sha256": "c266d0a0b49b00395161c0be37ca08cc0dae6ddd7791dc5b6bae36455ad1a16d",
+      "sha256": "752f2318ae19b7f42ad62538cfed8e2be3ffc96ae45f02748a3d7525c8f90ae6",
       "symbols": [
         "CheckedHTML",
         "WorkoutUXHotfixTests"
@@ -849,13 +859,15 @@
     },
     {
       "path": "workouts/analytics_presentation.py",
-      "lines": 174,
-      "sha256": "5660726eb5e26ada653ed3a90eade2e07b9fd92752cd58e9284e9377f39c4c95",
+      "lines": 218,
+      "sha256": "5c0803748991dc7662d2b2e76d369887681abc6699acaf0cffca610b62ad6724",
       "symbols": [
         "delta",
         "elapsed",
         "summary",
         "comparison",
+        "period_label",
+        "day_summary",
         "exercise_summary",
         "achievement_line",
         "completion"
@@ -863,8 +875,8 @@
     },
     {
       "path": "workouts/charts.py",
-      "lines": 84,
-      "sha256": "0fc817cea83d846ea3ce69d46a41a3b527ac26f8d12c29e91597e92fff7bab67",
+      "lines": 115,
+      "sha256": "f8796f8251ae2f79f05969f31b4abeb0e7e1fc721d531b2ec59dd39883254b41",
       "symbols": [
         "format_axis_number",
         "render_chart"
@@ -873,7 +885,7 @@
     {
       "path": "workouts/parser.py",
       "lines": 177,
-      "sha256": "f09a69df8d3fb7e0a2e507cfc29d53576ee308b13dafd46960186a81768cf6de",
+      "sha256": "2e193e5bef483708b84f51d84ffbcd63d9f3d33f6eb3ea10b5bd51b28dcdee78",
       "symbols": [
         "parse_exercise_input",
         "_parse_numbers"
@@ -882,7 +894,7 @@
     {
       "path": "workouts/plan_parser.py",
       "lines": 27,
-      "sha256": "f16f98ceda02c5c922aff91f54dc9c1eaf395b70ac071881bd2bed601b185804",
+      "sha256": "a5608fe3e778d4f38be5358dcbcd1fd7d584309d98e9f0719fd50742cd375b44",
       "symbols": [
         "parse_plan"
       ]
@@ -890,7 +902,7 @@
     {
       "path": "workouts/presentation.py",
       "lines": 208,
-      "sha256": "25ee4d36b821ac7fcd136d09d76f6db6d604f0cd33912e17212e9706cd0ba705",
+      "sha256": "056d2e1653798780ce87044d0399525e84b5a7a45c576fa7941e923daaa5f234",
       "symbols": [
         "workout_zone",
         "timezone_label",
@@ -911,7 +923,7 @@
     {
       "path": "workouts/program.py",
       "lines": 149,
-      "sha256": "baf3f1f969345f06e87c2609dbcbde4c2fd53c3dc174ed8c5c8c6c63c60cb9f8",
+      "sha256": "0270dfbeac72ca0a6ff3cf2d85f9286c4f109d32668b194ab6f1861d3bca12ad",
       "symbols": []
     }
   ]

@@ -173,3 +173,62 @@ class WorkoutProgressTests(TemporaryDatabaseTestCase):
             self.assertIn('стабильность',view.completion(current,previous,[],None))
         current = dict(metrics=dict(sets=1,volume=Decimal(102),reps=10))
         self.assertIn('сегодня сделал больше',view.completion(current,previous,[],None))
+
+    def test_best_day_keeps_all_working_sets_and_ties_choose_latest(self):
+        self.workout([('bench-press',50,10,False),('bench-press',50,10,False)])
+        self.workout([('bench-press',200,30,True),('bench-press',50,10,False),('bench-press',50,10,False)],
+                     '2026-11-09T12:00:00+03:00')
+        data = facts.load(self.user_id)
+        exercise = facts.available_exercises(data)[0]
+        text = view.exercise_summary(exercise, facts.exercise_records(data, exercise))
+        best = text.split('<b>Лучший день по объёму</b>')[1].split('<b>Максимальный')[0]
+        self.assertIn('09.11.2026', best)
+        self.assertIn('50 кг × 10 × 2', best)
+        self.assertIn('1000', best)
+        self.assertNotIn('200', text)
+        self.assertNotIn('Братка', text)
+
+    def test_best_day_and_heaviest_set_respect_selected_period(self):
+        self.workout([('bench-press',200,10,False)])
+        self.workout([('bench-press',50,10,False),('bench-press',50,10,False)], '2026-11-09T12:00:00+03:00')
+        self.workout([('bench-press',60,5,False)], '2026-11-16T12:00:00+03:00')
+        data = facts.load(self.user_id)
+        exercise = facts.available_exercises(data)[0]
+        selected = facts.period_records(facts.exercise_records(data, exercise), '20261109_20261116')
+        text = view.exercise_summary(exercise, selected)
+        self.assertIn('09.11.2026', text.split('<b>Лучший день по объёму</b>')[1])
+        self.assertIn('60 кг × 5', text.split('<b>Максимальный рабочий вес:')[1])
+        self.assertNotIn('200 кг', text)
+
+    def test_bodyweight_best_day_uses_total_repetitions(self):
+        self.workout([('pull-up',0,8,False),('pull-up',0,8,False)])
+        self.workout([('pull-up',0,10,False)], '2026-11-09T12:00:00+03:00')
+        data = facts.load(self.user_id)
+        exercise = facts.available_exercises(data)[0]
+        text = view.exercise_summary(exercise, facts.exercise_records(data, exercise))
+        self.assertIn('Лучший день по повторениям', text)
+        self.assertIn('02.11.2026', text)
+        self.assertIn('16</b> повт.', text)
+        self.assertNotIn('Лучший день по объёму', text)
+
+    def test_assistance_summary_uses_least_help_not_volume(self):
+        self.workout([('assisted-pull-up',30,10,False),('assisted-pull-up',30,10,False)])
+        self.workout([('assisted-pull-up',20,8,False)], '2026-11-09T12:00:00+03:00')
+        data = facts.load(self.user_id)
+        exercise = facts.available_exercises(data)[0]
+        text = view.exercise_summary(exercise, facts.exercise_records(data, exercise))
+        self.assertIn('Наименьшая помощь', text)
+        self.assertIn('20 кг × 8', text)
+        self.assertNotIn('Лучший день по объёму', text)
+
+    def test_automatic_warmup_only_finish_is_deleted_without_advancing(self):
+        from database import sessions, programs
+        pid = programs.create_program(self.user_id, 'Warmup only', [
+            dict(name='First', exercises=[dict(exercise_id='bench-press')]),
+            dict(name='Second', exercises=[dict(exercise_id='squat')])], activate=True)
+        session = sessions.start_day(self.user_id)
+        self.assertIsNone(sessions.complete_exercise(self.user_id, session['workout_id'], session['revision'],
+                           [dict(weight=20, reps=10, is_warmup=True)]))
+        with self.assertRaises(db.WorkoutAccessError):
+            db.get_workout(self.user_id, session['workout_id'])
+        self.assertEqual(programs.get_program(self.user_id, pid)['next_day_position'], 0)

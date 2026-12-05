@@ -187,17 +187,17 @@ class MetricFlowTests(TelegramTestCase):
                 c.execute('UPDATE workouts SET started_at=? WHERE id=?',(f'2026-11-{day:02d}T12:00:00+03:00',wid))
             ids.append(wid)
         await self.click(111,f'history:{ids[-1]}')
-        original = chat.card(self.uid,'history-browser')[1]
+        original = chat.card(self.uid,'analytics-browser')[1]
         count = len(self.sends()) - len(self.session.edits)
         await self.click(111,f'history:{ids[0]}')
         # FakeSession добавляет edit и в общий список текстов ради прежних проверок.
         self.assertEqual(len(self.sends())-len(self.session.edits),count)
-        self.assertEqual(chat.card(self.uid,'history-browser')[1],original)
+        self.assertEqual(chat.card(self.uid,'analytics-browser')[1],original)
         key = next(g['key'] for g in db.get_history_days(self.uid) if g['workouts'])
         await self.click(111,f'hmonths:{key}:0')
         self.assertIn('Ноябрь 2026',str(self.sends()[-1].reply_markup))
         await self.click(222,f'history:{ids[0]}')
-        self.assertIsNone(chat.card(self.friend,'history-browser'))
+        self.assertIsNone(chat.card(self.friend,'analytics-browser'))
 
     async def test_report_does_not_duplicate_and_can_be_hidden_without_losing_facts(self):
         wid = db.create_workout(self.uid,'A')

@@ -212,14 +212,22 @@ def _require_legacy_workout(c, workout_id):
 
 def finish_workout(user_id, workout_id):
     with _connection(True) as c:
-        _finish_workout(c, user_id, workout_id)
+        return _finish_workout(c, user_id, workout_id)
 
 
 def _finish_workout(c, user_id, workout_id):
     from database.sessions import advance_cycle
     _workout(c, user_id, workout_id, active=True)
+    # Нулевой вес допустим (например, подтягивания). Пустота — отсутствие работы.
+    working = c.execute('''SELECT 1 FROM workout_sets
+        WHERE workout_id=? AND is_warmup=0 AND reps>0 LIMIT 1''', (workout_id,)).fetchone()
+    if not working:
+        c.execute('DELETE FROM workout_sets WHERE workout_id=?', (workout_id,))
+        c.execute('DELETE FROM workouts WHERE id=? AND user_id=?', (workout_id, user_id))
+        return False
     c.execute('UPDATE workouts SET finished_at=? WHERE id=? AND user_id=?', (_now(c, user_id), workout_id, user_id))
     advance_cycle(c, user_id, workout_id)
+    return True
 
 
 def cancel_workout(user_id, workout_id, *, expected_revision=None):
@@ -440,7 +448,11 @@ def save_user_settings(user_id, morning_time, evening_time):
     for value in (morning_time, evening_time):
         datetime.strptime(value, '%H:%M')
     with _connection(True) as c:
-        c.execute('INSERT INTO user_settings(user_id,morning_time,evening_time) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET morning_time=excluded.morning_time,evening_time=excluded.evening_time', (user_id, morning_time, evening_time))
+        # Явный выбор времени включает расписание, даже если прежние флаги были выключены.
+        c.execute('''INSERT INTO user_settings(user_id,morning_time,evening_time) VALUES (?,?,?)
+            ON CONFLICT(user_id) DO UPDATE SET morning_time=excluded.morning_time,
+            evening_time=excluded.evening_time,morning_enabled=1,evening_enabled=1''',
+            (user_id, morning_time, evening_time))
 
 
 def get_user_settings(user_id):

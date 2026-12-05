@@ -126,9 +126,27 @@ def weight_label(exercise):
     return 'Максимальный рабочий вес'
 
 
+def parse_period(value):
+    """Короткое значение помещается в Telegram-кнопку, в том числе две даты."""
+    if str(value) in ('0', '3', '6'):
+        return int(value)
+    try:
+        parts = str(value).split('_')
+        if len(parts) != 2 or any(len(p) != 8 or not p.isdigit() for p in parts):
+            raise ValueError
+        start, end = [datetime.strptime(p, '%Y%m%d').date() for p in parts]
+        if start > end:
+            raise ValueError
+        return start, end
+    except ValueError:
+        raise ValueError('Неверный период.') from None
+
+
 def period_records(records, months=0, *, now=None, timezone_name='UTC'):
-    if months not in (0, 3, 6):
-        raise ValueError('Неверный период.')
+    months = parse_period(months)
+    if isinstance(months, tuple):
+        start, end = months
+        return [r for r in records if r['date'] and start <= r['date'].date() <= end]
     if months == 0:
         return list(records)
     now = (now or datetime.now(timezone.utc)).astimezone(workout_zone(timezone_name))

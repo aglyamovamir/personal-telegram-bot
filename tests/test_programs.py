@@ -55,7 +55,7 @@ class ProgramTests(TemporaryDatabaseTestCase):
         db.cancel_workout(self.user_id, session['workout_id'])
         self.assertEqual(programs.next_day(self.user_id)['id'], days[0]['id'])
         session = sessions.start_day(self.user_id, days[2]['id'])
-        db.finish_workout(self.user_id, session['workout_id'])
+        sessions.complete_exercise(self.user_id, session['workout_id'], session['revision'], SETS)
         self.assertEqual(programs.next_day(self.user_id)['id'], days[3]['id'])
         programs.activate_program(self.user_id, second)
         self.assertEqual(sum(p['is_active'] for p in programs.list_programs(self.user_id)), 1)

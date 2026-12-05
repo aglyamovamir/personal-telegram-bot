@@ -91,8 +91,8 @@ class WorkoutUXHotfixTests(TelegramTestCase):
         rows = rows if rows is not None else [('Старый жим', 'bench-press', False, 50, 8)]
         for number, (name, external, warmup, weight, reps) in enumerate(rows, 1):
             db.save_set(user, wid, name, number, weight, reps, warmup, exercise_id=external)
-        if finish is not None:
-            db.finish_workout(user, wid)
+        # Это уже существующая история, включая старые пустые записи.
+        # Её нельзя удалять при исправлении завершения новых тренировок.
         self.timestamp(user, wid, start, finish)
         return wid
 
@@ -154,7 +154,7 @@ class WorkoutUXHotfixTests(TelegramTestCase):
         self.assertNotIn('История тренировок', plain)
         self.assertNotIn('План', plain)
         self.assertEqual([b.text for b in self.controls(cards[0])],
-                         ['Предыдущая','Следующая','Другая дата','Подробный разбор','Типы тренировок'])
+                         ['Предыдущая','Следующая','Другая дата','Подробный разбор','Типы тренировок','Закрыть'])
 
     async def test_02_history_keeps_newest_empty_completed_record_and_excludes_active(self):
         self.legacy(rows=[('Фактически записано', None, False, 41, 7)])
@@ -473,7 +473,7 @@ class WorkoutUXHotfixTests(TelegramTestCase):
             plain, bold = self.rendered(card)
             rendered.append(plain)
             self.assertNotIn('История тренировок', plain)
-            expected = ['Предыдущая','Следующая','Другая дата','Подробный разбор','Типы тренировок'] if card is cards[-1] else []
+            expected = ['Предыдущая','Следующая','Другая дата','Подробный разбор','Типы тренировок','Закрыть'] if card is cards[-1] else []
             self.assertEqual([b.text for b in self.controls(card)], expected)
         complete = '\n'.join(rendered)
         self.assertIn(exercise, complete)

@@ -63,6 +63,7 @@ class SimpleProgramTests(PlanTestCase):
     def test_edit_and_reorder_preserve_next_day_identity(self):
         pid = programs.create_program(self.user_id, 'Cycle', simple_days(4), activate=True)
         session = sessions.start_day(self.user_id)
+        sessions.complete_exercise(self.user_id, session['workout_id'], session['revision'], SETS)
         db.finish_workout(self.user_id, session['workout_id'])
         plan = programs.get_program(self.user_id, pid)
         next_id = plan['days'][1]['id']
@@ -108,7 +109,7 @@ class SimpleProgramTests(PlanTestCase):
     def test_optional_template_changes_do_not_reset_cycle(self):
         pid = programs.create_program(self.user_id, 'Cycle', document(3), activate=True)
         first = sessions.start_day(self.user_id)
-        db.finish_workout(self.user_id, first['workout_id'])
+        sessions.complete_exercise(self.user_id, first['workout_id'], first['revision'], SETS)
         before_history = db.get_workout(self.user_id, first['workout_id'])
         plan = programs.get_program(self.user_id, pid)
         next_id = plan['days'][1]['id']

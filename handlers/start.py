@@ -3,6 +3,7 @@
 from uuid import uuid4
 import sqlite3
 import asyncio
+import logging
 import chat
 
 from aiogram import Router, F
@@ -24,6 +25,24 @@ from handlers import unfinished_workout_views as unfinished_views
 from handlers.workout_navigation import park_workout_state, clear_workout_state
 
 router = Router()
+logger = logging.getLogger(__name__)
+_exports = set()
+
+
+async def export_finished_workout(user_id, workout_id, previous=()):
+    try:
+        # Одновременные завершения не должны параллельно менять одну Google-таблицу.
+        if previous:
+            await asyncio.gather(*previous, return_exceptions=True)
+        await asyncio.to_thread(safe_sync_workout, user_id, workout_id)
+    except Exception:
+        logger.exception('Workout export failed (workout %s)', workout_id)
+
+
+async def finish_exports():
+    """При штатном выключении даём уже начатым выгрузкам закончиться."""
+    if _exports:
+        await asyncio.gather(*_exports, return_exceptions=True)
 
 # Согласованный текст инструкции, отдельно от логики тренировки.
 INSTRUCTIONS = """<b>Братка, привет! 👋</b>
@@ -89,11 +108,21 @@ def format_exercise_sets(sets):
 
 
 async def after_workout_finished(message, state, user_id, workout_id):
-    # Завершение уже записано в SQLite. Теперь убираем ввод, выгружаем и показываем итог.
+    # Факты уже сохранены. Сеть Google не должна задерживать итог в Telegram.
     await clear_workout_state(state, workout_id)
-    await asyncio.to_thread(safe_sync_workout,user_id,workout_id)
     chat.activate(user_id)
-    delivered = await send_completion_report(message, user_id, workout_id)
+    try:
+        db.get_workout(user_id, workout_id)
+    except db.WorkoutAccessError:
+        await message.answer('Пустая тренировка удалена.', reply_markup=main_menu)
+        await chat.cleanup(message.bot, user_id, f'workout:{workout_id}')
+        return
+    try:
+        delivered = await send_completion_report(message, user_id, workout_id)
+    finally:
+        task = asyncio.create_task(export_finished_workout(user_id, workout_id, tuple(_exports)))
+        _exports.add(task)
+        task.add_done_callback(_exports.discard)
     if delivered:
         await chat.cleanup(message.bot, user_id, f'workout:{workout_id}')
 
@@ -308,12 +337,19 @@ async def finish_legacy_workout(callback, state, user_id: int):
 
 
 @router.message(CommandStart())
-async def start_command(message: Message, user_id: int):
+async def start_command(message: Message, user_id: int, state=None):
+    if state and (await state.get_state() or '').startswith('AnalyticsState:'):
+        from handlers.analytics import clear_input, close_analytics
+        await clear_input(state)
+        await close_analytics(message.bot, user_id)
     reschedule_notifications(message.bot, user_id)
     from database.metrics import available
     if available() and not chat.card(user_id, 'welcome'):
         await instructions_command(message, user_id)
-    await message.answer('Главное меню. Продолжить тренировку: /resume', reply_markup=main_menu)
+    text = 'Выбери раздел.'
+    if db.get_active_workout(user_id):
+        text += '\nПродолжить незавершённую тренировку: /resume'
+    await message.answer(text, reply_markup=main_menu)
 
 
 @router.message(F.text == '🌅 Утро')
@@ -480,6 +516,7 @@ async def cancel_current_workout(message: Message, state, user_id: int):
 
 async def ask_delete_workout(message, state, user_id, workout_id, *, origin):
     details = sessions.get_unfinished_workout(user_id, workout_id)
+    chat.track(message, user_id, f'workout:{workout_id}')
     token = uuid4().hex[:12]
     await state.update_data(workout_id=workout_id, delete_revision=details['revision'],
                             delete_fingerprint=details['fingerprint'], delete_token=token,
@@ -501,15 +538,20 @@ async def exit_current_workout(message: Message, state, user_id: int):
 
 @router.message(F.text == '📚 История')
 async def history_menu_button(message: Message, user_id: int):
+    from handlers.analytics import close_analytics
+    await close_analytics(message.bot, user_id)
     await show_history_days(message, user_id)
 
 
 async def show_history_days(message, user_id):
+    await chat.hide_card(message.bot, user_id, 'analytics-chart')
     groups = [g for g in db.get_history_days(user_id) if g['workouts']]
     rows = [[InlineKeyboardButton(text=g['title'], callback_data='hday:' + g['key'])] for g in groups]
-    await chat.send_card(message, user_id, 'history-browser',
+    rows += [[InlineKeyboardButton(text='В аналитику', callback_data='an:menu')],
+             [InlineKeyboardButton(text='Закрыть', callback_data='an:close')]]
+    await chat.send_card(message, user_id, 'analytics-browser',
         'Какую тренировку посмотреть?' if groups else 'Завершённых тренировок пока нет.',
-        InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+        InlineKeyboardMarkup(inline_keyboard=rows), scope='analytics')
 
 
 @router.callback_query(F.data == 'historydays')
@@ -582,9 +624,12 @@ async def show_history_workout(callback, user_id, workout):
     rows = [[InlineKeyboardButton(text='Предыдущая', callback_data=older), InlineKeyboardButton(text='Следующая', callback_data=newer)],
             [InlineKeyboardButton(text='Другая дата', callback_data=f'hmonths:{group["key"]}:0')],
             [InlineKeyboardButton(text='Подробный разбор', callback_data=f'an:report:{workout[0]}')],
-            [InlineKeyboardButton(text='Типы тренировок', callback_data='historydays')]]
-    await chat.send_card(callback.message, user_id, 'history-browser',
-                         '\n\n'.join(presentation.completed_history_chunks(history)), InlineKeyboardMarkup(inline_keyboard=rows))
+            [InlineKeyboardButton(text='Типы тренировок', callback_data='historydays')],
+            [InlineKeyboardButton(text='Закрыть', callback_data='an:close')]]
+    await chat.hide_card(callback.bot, user_id, 'analytics-chart')
+    await chat.send_card(callback.message, user_id, 'analytics-browser',
+                         '\n\n'.join(presentation.completed_history_chunks(history)),
+                         InlineKeyboardMarkup(inline_keyboard=rows), scope='analytics')
     await callback.answer()
 
 
@@ -631,7 +676,9 @@ async def history_date_choice(callback, user_id: int):
         if nav:
             rows.append(nav)
         rows.append([InlineKeyboardButton(text='К последней', callback_data=f'hday:{key}')])
-        await chat.send_card(callback.message, user_id, 'history-browser', text, InlineKeyboardMarkup(inline_keyboard=rows))
+        rows.append([InlineKeyboardButton(text='Закрыть', callback_data='an:close')])
+        await chat.send_card(callback.message, user_id, 'analytics-browser', text,
+                             InlineKeyboardMarkup(inline_keyboard=rows), scope='analytics')
         await callback.answer()
     except (ValueError, IndexError):
         await callback.answer('Открой историю заново.', show_alert=True)

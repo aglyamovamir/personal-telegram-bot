@@ -109,6 +109,7 @@ class MultiuserTests(TemporaryDatabaseTestCase):
 
     def test_day_flag_respects_owner_and_timezone(self):
         wid = db.create_workout(self.user_id, 'A')
+        db.save_set(self.user_id, wid, 'Жим', 1, 40, 8)
         db.finish_workout(self.user_id, wid)
         c = db.get_connection()
         try:
@@ -158,6 +159,7 @@ class MultiuserTests(TemporaryDatabaseTestCase):
 
     def test_google_failure_does_not_undo_completion(self):
         wid = db.create_workout(self.user_id, 'A')
+        db.save_set(self.user_id, wid, 'Жим', 1, 40, 8)
         db.finish_workout(self.user_id, wid)
         with patch.object(google_sheets, 'sync_workout', side_effect=RuntimeError('offline')):
             self.assertFalse(google_sheets.safe_sync_workout(self.user_id, wid))

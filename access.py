@@ -55,7 +55,9 @@ class PrivateAccessMiddleware(BaseMiddleware):
             '/morning', '/evening', '/change_time', '/edit_day'
         } or text in {'🌅 Утро', '🌙 Вечер'})
         survey = text.split('@')[0].split(' ')[0] in {'/morning','/evening'} or text in {'🌅 Утро','🌙 Вечер'}
-        can_pause = survey and (current is None or current.startswith('WorkoutState:') or current.startswith('DailySurveyState:'))
+        analytics_input = current and current.startswith('AnalyticsState:')
+        can_pause = (survey and (current is None or current.startswith('WorkoutState:')
+                                or current.startswith('DailySurveyState:'))) or analytics_input
         if not callback and starts_dialog and (current or get_active_workout(user['id'])) and not can_pause:
             await message.answer('Сначала закончите текущий ввод. Для тренировки: /exit или /cancel.')
             return

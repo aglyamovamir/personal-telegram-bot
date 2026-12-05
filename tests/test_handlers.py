@@ -1,7 +1,8 @@
 """Offline dispatcher tests: real routing/FSM, fake Telegram transport."""
 import tempfile
 import unittest
-from datetime import datetime, timezone
+import asyncio
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -10,6 +11,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 from aiogram.methods import SendMessage, SendPhoto, EditMessageText
 from aiogram.types import Update, Message, User, Chat, CallbackQuery
+from aiogram.exceptions import TelegramNetworkError
 
 from access import PrivateAccessMiddleware
 from access import allowed_telegram_ids
@@ -22,7 +24,7 @@ from database.migrations_v4 import migrate_v4
 from database.migrations_v5 import migrate_v5
 from handlers import start, daily, today, program_editor, analytics
 from legacy_schema import create_legacy_database
-from scheduler import send_reminder, reschedule_notifications
+from scheduler import send_reminder, reschedule_notifications, send_due_reminders
 from states.workout import WorkoutState
 from states.daily import DailySurveyState, DailyScheduleState, DailyEditState
 from program_fixtures import seed_catalog, friend_program, import_legacy_program, WORKOUTS
@@ -84,7 +86,8 @@ class TelegramTestCase(unittest.IsolatedAsyncioTestCase):
         google = patch('google_sheets.gspread.authorize', side_effect=AssertionError('Google network forbidden'))
         self.authorize = google.start()
         self.addCleanup(google.stop)
-        charts = patch('handlers.analytics.render_chart', return_value=b'fake-png')
+        charts = patch('handlers.analytics.render_chart', side_effect=lambda records, *args, **kwargs:
+                       b'fake-png' if any(r.get('date') for r in records) else None)
         charts.start()
         self.addCleanup(charts.stop)
         self.session = FakeSession()
@@ -109,6 +112,7 @@ class TelegramTestCase(unittest.IsolatedAsyncioTestCase):
         friend_program(self.friend)
 
     async def asyncTearDown(self):
+        await start.finish_exports()
         self.authorize.assert_not_called()
         await self.dp.storage.close()
         await self.bot.session.close()
@@ -314,6 +318,7 @@ class HandlerTests(TelegramTestCase):
 
     async def test_restart_orphan_can_be_explicitly_finished_or_cancelled(self):
         wid = db.create_workout(self.uid, 'A')  # No in-memory FSM after restart.
+        db.save_set(self.uid, wid, 'Жим', 1, 40, 8)
         await self.click(111, 'workout_B')
         self.assertEqual(db.get_active_workout(self.uid)[0], wid)
         await self.send(111, '/exit')
@@ -353,7 +358,7 @@ class HandlerTests(TelegramTestCase):
         new = db.get_or_create_user(333, 333)
         self.assertEqual(programs.list_programs(new['id']), [])
 
-    async def test_schedule_job_ids_and_timezones_are_personal(self):
+    async def test_schedule_uses_one_restart_safe_checker(self):
         db.save_user_settings(self.uid, '07:00', '22:00')
         db.save_user_settings(self.friend, '09:00', '23:00')
         with patch('scheduler.scheduler') as scheduler:
@@ -361,9 +366,125 @@ class HandlerTests(TelegramTestCase):
             reschedule_notifications(self.bot, self.uid)
             reschedule_notifications(self.bot, self.friend)
             ids = [call.kwargs['id'] for call in scheduler.add_job.call_args_list]
-            self.assertEqual(set(ids), {f'morning:{self.uid}', f'evening:{self.uid}', f'morning:{self.friend}', f'evening:{self.friend}'})
-            self.assertTrue(all(call.kwargs['timezone'] == 'Europe/Moscow' for call in scheduler.add_job.call_args_list))
+            self.assertEqual(set(ids), {'daily-reminders'})
+            self.assertTrue(all(call.kwargs['misfire_grace_time'] == 1800 for call in scheduler.add_job.call_args_list))
         with patch('scheduler.allowed_telegram_ids', return_value={111}):
             bot = AsyncMock()
             await send_reminder(bot, self.friend, 'evening')
             bot.send_message.assert_not_called()
+
+
+class ReminderTests(TelegramTestCase):
+    def reminders(self):
+        return [r for r in self.session.requests if isinstance(r, SendMessage)]
+
+    async def test_real_scheduler_checks_immediately_after_start(self):
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+        from scheduler import schedule_all_notifications
+        checked = asyncio.Event()
+        async def check(bot):
+            checked.set()
+        real_scheduler = AsyncIOScheduler(timezone='UTC')
+        with patch('scheduler.scheduler', real_scheduler), patch('scheduler.send_due_reminders', check):
+            schedule_all_notifications(self.bot)
+            real_scheduler.start()
+            try:
+                await asyncio.wait_for(checked.wait(), timeout=2)
+            finally:
+                real_scheduler.shutdown(wait=False)
+                await asyncio.sleep(0)
+
+    async def test_catchup_is_personal_uses_timezone_and_persists_delivery(self):
+        db.save_user_settings(self.uid, '07:00', '22:00')
+        db.save_user_settings(self.friend, '09:00', '23:00')
+        with db._connection(True) as c:
+            c.execute("UPDATE users SET timezone='Asia/Yekaterinburg' WHERE id=?", (self.friend,))
+        now = datetime(2026, 11, 9, 4, 10, tzinfo=timezone.utc)
+        await send_due_reminders(self.bot, now=now)
+        self.assertEqual({r.chat_id for r in self.reminders()}, {111, 222})
+        with db._connection() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM chat_messages WHERE scope='reminder:morning:2026-11-09'").fetchone()[0], 2)
+        # Повторная проверка читает отметки из SQLite, а не из кеша процесса.
+        self.session.requests.clear()
+        await send_due_reminders(self.bot, now=now + timedelta(minutes=10))
+        self.assertEqual(self.reminders(), [])
+
+    async def test_window_includes_thirty_minutes_but_not_thirty_one(self):
+        db.save_user_settings(self.uid, '07:00', '22:00')
+        now = datetime(2026, 11, 9, 4, 31, tzinfo=timezone.utc)
+        await send_due_reminders(self.bot, now=now)
+        self.assertEqual(self.reminders(), [])
+        await send_due_reminders(self.bot, now=now - timedelta(minutes=1))
+        self.assertEqual(len(self.reminders()), 1)
+
+    async def test_completed_empty_and_disabled_surveys_are_not_reminded(self):
+        db.save_user_settings(self.uid, '07:00', '07:00')
+        for q in personal_metrics.questions(self.uid, 'morning'):
+            personal_metrics.save_answer(self.uid, '2026-11-09', 'morning', q['id'], '', missing=True)
+        for q in personal_metrics.questions(self.uid, 'evening'):
+            personal_metrics.configure(self.uid, 'evening', q['id'], 'remove')
+        await send_due_reminders(self.bot, now=datetime(2026, 11, 9, 4, 10, tzinfo=timezone.utc))
+        self.assertEqual(self.reminders(), [])
+        db.save_user_settings(self.friend, '07:00', '22:00')
+        with db._connection(True) as c:
+            c.execute('UPDATE user_settings SET morning_enabled=0 WHERE user_id=?', (self.friend,))
+        await send_due_reminders(self.bot, now=datetime(2026, 11, 9, 4, 10, tzinfo=timezone.utc))
+        self.assertEqual(self.reminders(), [])
+
+    async def test_partial_survey_offers_to_continue_without_changing_fsm(self):
+        db.save_user_settings(self.uid, '07:00', '22:00')
+        question = personal_metrics.questions(self.uid, 'morning')[0]
+        personal_metrics.save_answer(self.uid, '2026-11-09', 'morning', question['id'], '23:00')
+        await self.click(111, 'nextday')
+        before = await self.context(111).get_data()
+        current = await self.context(111).get_state()
+        self.session.requests.clear()
+        with patch('scheduler.db.user_today', return_value='2026-11-09'):
+            await send_due_reminders(self.bot, now=datetime(2026, 11, 9, 4, 10, tzinfo=timezone.utc))
+        self.assertIn('Продолжить утренний опрос', self.reminders()[-1].text)
+        self.assertEqual(await self.context(111).get_data(), before)
+        self.assertEqual(await self.context(111).get_state(), current)
+
+    async def test_network_failure_retries_next_tick_without_marking_delivery(self):
+        db.save_user_settings(self.uid, '07:00', '22:00')
+        now = datetime(2026, 11, 9, 4, 10, tzinfo=timezone.utc)
+        real = self.session.make_request
+        async def fail(bot, method, timeout=None):
+            if isinstance(method, SendMessage):
+                raise TelegramNetworkError(method=method, message='offline')
+            return await real(bot, method, timeout)
+        with patch.object(self.session, 'make_request', side_effect=fail):
+            await send_due_reminders(self.bot, now=now)
+        with db._connection() as c:
+            self.assertIsNone(c.execute("SELECT 1 FROM chat_messages WHERE scope LIKE 'reminder:%'").fetchone())
+        await send_due_reminders(self.bot, now=now + timedelta(minutes=1))
+        self.assertEqual(len(self.reminders()), 1)
+
+    async def test_midnight_catchup_opens_correct_day(self):
+        db.save_user_settings(self.uid, '07:00', '23:50')
+        now = datetime(2026, 11, 9, 21, 5, tzinfo=timezone.utc)  # Москва: 10 ноября, 00:05.
+        with patch('scheduler.db.user_today', return_value='2026-11-10'):
+            await send_due_reminders(self.bot, now=now)
+        notice = self.reminders()[-1]
+        self.assertIn('09.11.2026', notice.text)
+        data = notice.reply_markup.inline_keyboard[0][0].callback_data
+        self.assertEqual(data, 'mt:resume:evening:2026-11-09')
+        await self.click(111, data)
+        self.assertEqual((await self.context(111).get_data())['metric_date'], '2026-11-09')
+
+    async def test_bad_timezone_does_not_stop_another_users_notification(self):
+        db.save_user_settings(self.uid, '07:00', '22:00')
+        db.save_user_settings(self.friend, '07:00', '22:00')
+        with db._connection(True) as c:
+            c.execute("UPDATE users SET timezone='Unknown/Nowhere' WHERE id=?", (self.uid,))
+        await send_due_reminders(self.bot, now=datetime(2026, 11, 9, 4, 10, tzinfo=timezone.utc))
+        self.assertEqual([r.chat_id for r in self.reminders()], [222])
+
+    async def test_setting_time_enables_previously_disabled_schedule(self):
+        db.save_user_settings(self.uid, '07:00', '22:00')
+        with db._connection(True) as c:
+            c.execute('UPDATE user_settings SET morning_enabled=0,evening_enabled=0 WHERE user_id=?', (self.uid,))
+        db.save_user_settings(self.uid, '08:00', '23:00')
+        self.assertEqual(db.get_user_settings(self.uid), ('08:00', '23:00', 1, 1))
+        await send_due_reminders(self.bot, now=datetime(2026, 11, 9, 5, 10, tzinfo=timezone.utc))
+        self.assertEqual(len(self.reminders()), 1)

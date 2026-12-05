@@ -18,6 +18,7 @@ from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 from access import PrivateAccessMiddleware, allowed_telegram_ids
 from database.db import init_db
 from handlers.start import router as start_router
+from handlers.start import finish_exports
 from handlers.daily import router as daily_router, configure_scheduler
 from handlers.today import router as today_router
 from handlers.analytics import router as analytics_router
@@ -52,6 +53,7 @@ async def main():
         BotCommand(command='instructions', description='Инструкция'),
         BotCommand(command='help', description='Как записывать подходы'),
         BotCommand(command='resume', description='Продолжить тренировку'),
+        BotCommand(command='cancel', description='Отменить тренировку без сохранения'),
     ])
     dp = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
     dp.message.outer_middleware(PrivateAccessMiddleware())
@@ -68,6 +70,7 @@ async def main():
         await dp.start_polling(bot)
     finally:
         scheduler.shutdown(wait=False)
+        await finish_exports()
         await dp.storage.close()
         await bot.session.close()
 

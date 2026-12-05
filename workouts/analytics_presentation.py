@@ -2,8 +2,8 @@
 # Сравнение объёма не доказывает причинность или рост физической силы.
 """Deterministic descriptions; no AI or claims about strength/causation."""
 from html import escape
-from database.analytics import composition, occurrence_map, measures, weight_label
-from workouts.presentation import format_number as n, format_date, local_datetime
+from database.analytics import composition, occurrence_map, measures, weight_label, parse_period, working_sets
+from workouts.presentation import format_number as n, format_date, local_datetime, grouped_set_lines
 
 
 def delta(before, after):
@@ -80,23 +80,67 @@ def comparison(current, previous, *, short=False):
     return '\n'.join(lines)
 
 
+def period_label(period):
+    parsed = parse_period(period)
+    if isinstance(parsed, tuple):
+        return ' — '.join(day.strftime('%d.%m.%Y') for day in parsed)
+    return {0: 'вся история', 3: '3 месяца', 6: '6 месяцев'}[parsed]
+
+
+def day_summary(title, records):
+    lines = [f'<b>{escape(title)}</b>', f'Тренировок: {len(records)}']
+    dated = [r for r in records if r['date']]
+    if dated:
+        first, last = dated[-1], dated[0]
+        field = 'volume' if any(r['metrics']['volume'] for r in dated) else 'reps'
+        label, unit = ('Объём', 'кг·повт.') if field == 'volume' else ('Повторения', 'повт.')
+        a, b = first['metrics'][field], last['metrics'][field]
+        lines += ['', f"{format_date(first['started_at'], first['timezone'])} → {format_date(last['started_at'], last['timezone'])}",
+                  f'{label}: <b>{n(a)} → {n(b)}</b> {unit}', delta(a, b)]
+        if any(composition(r) != composition(last) for r in dated):
+            lines.append('Состав упражнений менялся — объём не равнозначен росту силы.')
+    elif not records:
+        lines.append('За выбранный период записей нет.')
+    lines += ['', 'Только рабочие подходы.']
+    if len(dated) != len(records):
+        lines.append('Записи без достоверных дат не нанесены на график.')
+    return '\n'.join(lines)
+
+
 def exercise_summary(exercise, records):
-    lines = [f"<b>{escape(exercise['name'])}</b>", weight_label(exercise),
-             'Разминка исключена. Объём считается по введённому весу, без удвоения гантелей и без массы тела.']
+    lines = [f"<b>{escape(exercise['name'])}</b>", weight_label(exercise)]
     if not records:
         return '\n'.join(lines + ['За выбранный период записей нет.'])
     dated = [r for r in records if r['date']]
-    first, last = (dated[-1], dated[0]) if dated else (records[-1], records[0])
+    last = dated[0] if dated else records[0]
     assistance = weight_label(exercise) == 'Помощь тренажёра'
-    choose = min if assistance else max
-    best = choose(r['metrics']['maximum'] for r in records)
-    best_title = 'Минимальная помощь за период' if assistance else 'Максимальный записанный вес за период'
+    # Дата разрешает ничью по объёму; ID нужен только при совпадении времени.
+    def recent(record):
+        return record['date'].timestamp() if record['date'] else float('-inf'), record['id']
+    all_sets = [(w, r, record) for record in records for w, r in working_sets(record['occurrences'])]
+    best_weight, best_reps, weight_day = max(all_sets, key=lambda item: (
+        -item[0] if assistance else item[0], item[1], recent(item[2])))
+    field = 'volume' if any(r['metrics']['volume'] for r in records) else 'reps'
+    best_day = max(records, key=lambda r: (r['metrics'][field], recent(r)))
     lines += [f'Тренировок: {len(records)}',
-              f"Первая запись: {n(first['metrics']['maximum'])} кг · {format_date(first['started_at'], first['timezone'])}",
-              f"Последняя: {n(last['metrics']['maximum'])} кг · {format_date(last['started_at'], last['timezone'])}",
-              'Повторения на этом весе: ' + ' / '.join(map(n, last['metrics']['maximum_reps'])),
-              f"{best_title}: {n(best)} кг",
-              'Нулевое дополнительное отягощение не означает отсутствие выполненной работы.']
+              f"Последняя: {format_date(last['started_at'], last['timezone'])}",
+              f"{n(last['metrics']['maximum'])} кг · повторения: " + ' / '.join(map(n, last['metrics']['maximum_reps']))]
+    if assistance:
+        lines += ['', '<b>Наименьшая помощь</b>', f'{n(best_weight)} кг × {n(best_reps)} повт.',
+                  format_date(weight_day['started_at'], weight_day['timezone'])]
+    else:
+        lines += ['', '<b>Лучший день по объёму</b>' if field == 'volume' else '<b>Лучший день по повторениям</b>',
+                  format_date(best_day['started_at'], best_day['timezone'])]
+        for occurrence in best_day['occurrences']:
+            valid = [item for item in occurrence['sets']
+                     if working_sets([dict(sets=[item])])]
+            lines += [escape(line) for line in grouped_set_lines(valid)]
+        unit = 'кг·повт.' if field == 'volume' else 'повт.'
+        lines.append(f"Итого: <b>{n(best_day['metrics'][field])}</b> {unit}")
+        if best_weight:
+            lines += ['', f'<b>Максимальный рабочий вес:</b> {n(best_weight)} кг × {n(best_reps)} повт.',
+                      format_date(weight_day['started_at'], weight_day['timezone'])]
+    lines += ['', 'Только рабочие подходы. Вес — как записан; без удвоения гантелей и массы тела.']
     if len(dated) != len(records):
         lines.append('Записи без достоверной даты не нанесены на график.')
     return '\n'.join(lines)

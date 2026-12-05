@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.exceptions import TelegramBadRequest, TelegramAPIError
-from aiogram.types import Message, InlineKeyboardMarkup
+from aiogram.types import Message, InlineKeyboardMarkup, BufferedInputFile, InputMediaPhoto
 
 from database import db
 from database.metrics import available
@@ -72,9 +72,9 @@ def save_card(user_id, name, chat_id, ids, *, complete=True):
                   (user_id, name, chat_id, json.dumps(ids), int(complete)))
 
 
-async def send_card(message, user_id, name, text, markup=None):
+async def send_card(message, user_id, name, text, markup=None, *, scope=None):
     """Повторный просмотр обновляет прежнюю карточку вместо новых копий."""
-    activate(user_id)
+    activate(user_id, scope)
     old = card(user_id, name)
     old_ids = old[1] if old and old[0] == message.chat.id else []
     ids = []
@@ -104,25 +104,68 @@ async def send_card(message, user_id, name, text, markup=None):
     return ids
 
 
+async def send_picture_card(message, user_id, name, picture):
+    """При смене периода заменяем изображение, не добавляем следующий график."""
+    activate(user_id, 'analytics')
+    saved = card(user_id, name)
+    photo = BufferedInputFile(picture, filename='analytics.png')
+    if saved:
+        try:
+            await message.bot.edit_message_media(InputMediaPhoto(media=photo),
+                chat_id=saved[0], message_id=saved[1][0])
+            return
+        except TelegramBadRequest as error:
+            if 'message is not modified' in str(error):
+                return
+            await hide_card(message.bot, user_id, name)
+    sent = await message.answer_photo(photo)
+    save_card(user_id, name, message.chat.id, [sent.message_id])
+
+
 async def hide_message(bot, chat_id, message_id):
     try:
         await bot.delete_message(chat_id,message_id)
-    except TelegramBadRequest:
+        return True
+    except TelegramBadRequest as error:
+        if 'not found' in str(error).lower():
+            return True
         # Сообщение старше 48 часов можно свернуть редактированием.
         try:
-            await bot.edit_message_text('Сообщение скрыто.',chat_id=chat_id,message_id=message_id)
-        except TelegramBadRequest:
-            pass  # Уже удалено вручную.
+            await bot.edit_message_text('Сообщение скрыто.',chat_id=chat_id,message_id=message_id,
+                                       reply_markup=InlineKeyboardMarkup(inline_keyboard=[]))
+            return True
+        except TelegramBadRequest as error:
+            if 'message is not modified' in str(error).lower():
+                return True
+            try:
+                await bot.edit_message_caption(chat_id=chat_id, message_id=message_id,
+                    caption='Сообщение скрыто.', reply_markup=InlineKeyboardMarkup(inline_keyboard=[]))
+                return True
+            except TelegramAPIError:
+                return False
+        except TelegramAPIError:
+            return False
+    except TelegramAPIError:
+        return False
 
 
 async def hide_card(bot, user_id, name):
     saved = card(user_id, name)
     if not saved:
         return
+    pending = []
+    removed = []
     for mid in saved[1]:
-        await hide_message(bot,saved[0],mid)
+        if await hide_message(bot,saved[0],mid):
+            removed.append((user_id, saved[0], mid))
+        else:
+            pending.append(mid)
     with db._connection(True) as c:
-        c.execute('DELETE FROM ui_cards WHERE user_id=? AND name=?', (user_id, name))
+        c.executemany('DELETE FROM chat_messages WHERE user_id=? AND chat_id=? AND message_id=?', removed)
+        if not pending:
+            c.execute('DELETE FROM ui_cards WHERE user_id=? AND name=?', (user_id, name))
+    if pending:
+        save_card(user_id, name, saved[0], pending, complete=False)
 
 
 async def cleanup(bot, user_id, scope):
@@ -135,13 +178,16 @@ async def cleanup(bot, user_id, scope):
         sent = datetime.fromisoformat(sent_at)
         if sent.tzinfo is None:
             sent = sent.replace(tzinfo=timezone.utc)
-        if (datetime.now(timezone.utc) - sent).total_seconds() >= 48*60*60:
-            continue
-        try:
-            await bot.delete_message(chat_id, mid)
-        except TelegramAPIError:
-            # Ошибка удаления не отменяет сохранённую тренировку или ответ.
-            continue
+        if (datetime.now(timezone.utc) - sent).total_seconds() < 48*60*60:
+            try:
+                await bot.delete_message(chat_id, mid)
+            except TelegramBadRequest as error:
+                if 'not found' not in str(error).lower():
+                    continue
+            except TelegramAPIError:
+                # Ошибка удаления не отменяет сохранённую тренировку или ответ.
+                continue
+        # Не пытаемся при каждом новом просмотре удалить уже удалённые сообщения.
         with db._connection(True) as c:
             c.execute('DELETE FROM chat_messages WHERE user_id=? AND chat_id=? AND message_id=?',
                       (user_id, chat_id, mid))
