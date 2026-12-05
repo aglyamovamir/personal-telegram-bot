@@ -1,7 +1,10 @@
+# Меню и поиск аналитики: получает расчёты и отправляет текст / график.
+# Открытие отчёта сохраняет текущий диалог тренировки или редактора.
 """Read-only analytics navigation. Existing workout/editor FSM is preserved."""
 import asyncio
 import logging
 import sqlite3
+from database import db
 from html import escape
 
 from aiogram import Router, F
@@ -35,9 +38,9 @@ async def send_text(message, text, markup=None):
         await message.answer(chunk, parse_mode='HTML', reply_markup=markup if i == len(chunks) - 1 else None)
 
 
-async def send_chart(message, records, title, *, exercise_label=None, selected_id=None, caption=None, markup=None):
+async def send_chart(message, records, title, *, exercise_label=None, selected_id=None, caption=None, markup=None, metric=None):
     try:
-        picture = await asyncio.to_thread(render_chart, records, title, exercise_label=exercise_label, selected_id=selected_id)
+        picture = await asyncio.to_thread(render_chart, records, title, exercise_label=exercise_label, selected_id=selected_id, metric=metric)
         if picture:
             # A report can be long: never split HTML inside a Telegram caption.
             if caption and len(caption.encode('utf-16-le')) // 2 <= 1000:
@@ -54,29 +57,28 @@ async def send_chart(message, records, title, *, exercise_label=None, selected_i
             await message.answer('График сейчас недоступен. Числовые результаты сохранены и доступны ниже.')
     if caption:
         await send_text(message, caption, markup)
-    return False
+    return bool(caption)
 
 
 async def send_completion_report(message, user_id, workout_id):
     """Called only AFTER successful completion; never changes database or FSM."""
     try:
         data = facts.load(user_id)
-        current, previous = facts.breakdown(data, workout_id)
+        current, previous, records = facts.comparable(data, workout_id)
         group = facts.group_for(data, workout_id)
-        text = view.summary(current, previous, completed=True)
-        changes = view.comparison(current, previous, short=True)
-        # Keep automatic reports short. Full report retains every exercise.
-        if changes:
-            selected = presentation.html_chunks(changes, limit=900)[0]
-            text += '\n' + selected
-            if selected != changes:
-                text += '\nПолное сравнение — в подробном разборе.'
+        achievements = facts.short_achievements(user_id, facts.achievements(data, workout_id))
+        weekly = facts.weekly_progress(user_id, data, current)
+        text = view.completion(current, previous, achievements, weekly)
         controls = buttons.keyboard([[('Подробный разбор', f'an:report:{workout_id}')]])
-        await send_chart(message, group['records'], group['title'] + ' — объём',
-                         selected_id=workout_id, caption=text, markup=controls)
+        import chat
+        chat.activate(user_id)
+        metric = 'volume' if current['metrics']['volume'] > 0 else 'reps'
+        return await send_chart(message, records[:10], group['title'], metric=metric,
+                                selected_id=workout_id, caption=text, markup=controls)
     except Exception:
         logger.warning('Post-workout report unavailable (workout %s)', workout_id, exc_info=False)
         await message.answer('Тренировка завершена, подходы сохранены. Аналитика сейчас недоступна — откройте её позже.')
+        return False
 
 
 def page_number(value, count):
@@ -106,11 +108,22 @@ async def show_exercises(message, state, user_id, page=0, *, filtered=False):
 async def analytics_callback(callback, state, user_id: int):
     parts = callback.data.split(':')
     action = parts[1]
+    import chat
+    chat.activate(user_id)
+    opened = chat.card(user_id, f'report:{parts[2]}') if action == 'report' and len(parts)>2 else None
+    if opened and opened[2]:
+        await callback.answer('Разбор уже открыт')
+        return
     await callback.answer()
     try:
         if action != 'search' and await state.get_state() == AnalyticsState.search.state:
             await state.set_state(None)
-        if action == 'menu':
+        if action == 'history':
+            from handlers.start import show_history_days
+            await show_history_days(callback.message, user_id)
+        elif action == 'hide':
+            await chat.hide_card(callback.bot, user_id, f'report:{int(parts[2])}')
+        elif action == 'menu':
             await show_menu(callback.message, user_id, state)
         elif action == 'home':
             await callback.message.answer('Главное меню', reply_markup=main_menu)
@@ -132,9 +145,14 @@ async def analytics_callback(callback, state, user_id: int):
                                           reply_markup=buttons.day_choices(groups, mode, page))
         elif action == 'report':
             data = facts.load(user_id)
-            current, previous = facts.breakdown(data, int(parts[2]))
+            current, previous, _ = facts.comparable(data, int(parts[2]))
             text = view.summary(current, previous) + '\n' + view.comparison(current, previous)
-            await send_text(callback.message, text, buttons.report_controls(current))
+            all_records = facts.achievements(data, current['id'])
+            if all_records:
+                text += '\n\n<b>Личные рекорды</b>\n' + '\n'.join(view.achievement_line(item) for item in all_records)
+            history = db.get_history_workout(user_id, current['id'])
+            text += '\n\n' + '\n'.join(presentation.completed_history_chunks(history))
+            await chat.send_card(callback.message, user_id, f'report:{current["id"]}', text, buttons.report_controls(current))
         elif action == 'day':
             data = facts.load(user_id)
             group = facts.group_for(data, int(parts[2]))

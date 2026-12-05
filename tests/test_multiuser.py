@@ -149,10 +149,12 @@ class MultiuserTests(TemporaryDatabaseTestCase):
             db.save_morning_metrics(uid, self.day, '23:00', '07:00', 480, score)
         with patch.dict('os.environ', {'GOOGLE_SHEETS_OWNER_TELEGRAM_ID': '111'}):
             sheet = Mock()
+            sheet.row_count = 1000
+            sheet.col_count = 26
             sheet.get_all_values.return_value = [['date', 'sleep']]
             with patch.object(google_sheets, 'get_sheet', return_value=sheet):
                 google_sheets.sync_daily_metrics(self.user_id, self.day)
-            self.assertEqual(sheet.append_row.call_args.args[0][2], 80)
+            self.assertEqual(sheet.batch_update.call_args.args[0][0]['values'][0][2], 80)
 
     def test_google_failure_does_not_undo_completion(self):
         wid = db.create_workout(self.user_id, 'A')

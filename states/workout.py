@@ -1,3 +1,5 @@
+# Шаги ввода тренировки, исправления и подтверждения удаления.
+# Порядок упражнений и прогресс определяет database/sessions.py.
 from aiogram.fsm.state import State, StatesGroup
 
 

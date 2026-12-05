@@ -1,3 +1,5 @@
+# Тексты и действия экранов редактора без отправки сообщений.
+# Такое представление проверяется без подключения Telegram и базы.
 """Pure text/button descriptions, with no SQL and no Telegram requests."""
 
 
@@ -32,6 +34,7 @@ def list_view(items, page, archived):
     nav(rows, page, len(items), 'list', archived)
     if not archived:
         rows.append([button('Создать программу', 'new')])
+        rows.append([button('Недельная цель', 'weekly_goal')])
     rows.append([button('Список программ' if archived else 'Архив', 'list', not archived, 0)])
     rows += exits('close')
     return text, rows
@@ -148,6 +151,9 @@ def exercise_view(editor, day_index, index):
     rows = [[button('Моё название', 'ask', 'exercise_name', day_index, index)],
             [button('Удалить упражнение', 'remove_exercise', day_index, index)],
             [button('Необязательный план', 'optional_plan', day_index, index)]]
+    marked = exercise['exercise_id'] in editor.get('priorities', set())
+    text += '\nЕсли рекордов несколько, покажем это упражнение первым.'
+    rows.append([button(('✓ ' if marked else '') + '⭐ Выделять в итогах', 'priority', day_index, index)])
     rows += exits('day', day_index, index // 8)
     return text, rows
 

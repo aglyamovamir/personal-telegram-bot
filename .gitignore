@@ -3,6 +3,12 @@
 !.env.example
 .venv/
 __pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
 credentials/
 *.pyc
 database/database.db
@@ -18,6 +24,7 @@ database/database.db
 *.sqlite3-*
 *.sqlite3.*
 *.bak
+*.backup
 backups/
 
 # Google service account keys and private keys

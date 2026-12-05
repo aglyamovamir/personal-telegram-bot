@@ -1,3 +1,5 @@
+# Разовый перенос прежней A/B/C первоначальному владельцу истории.
+# Регистрация друга не запускает этот перенос и не копирует программу владельца.
 """Explicit, one-time owner-only import. Never called during registration."""
 import argparse
 from pathlib import Path

@@ -1,3 +1,5 @@
+# Парковка диалога тренировки при открытии редактора программ.
+# Это кеш в памяти; долговременный прогресс тренировки хранится в SQLite.
 """Keep an in-memory workout input while switching to program management."""
 from copy import deepcopy
 

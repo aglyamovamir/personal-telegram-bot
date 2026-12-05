@@ -1,3 +1,5 @@
+# Напоминания по личному расписанию предлагают начать опрос, не меняя диалог.
+# После перезапуска задачи создаются заново из настроек пользователя.
 """Personal reminder jobs. Notifications never change FSM state."""
 import logging
 
@@ -21,6 +23,13 @@ async def send_reminder(bot, user_id, period):
         return
     text = ('🌅 Доброе утро! Начать опрос: /morning'
             if period == 'morning' else '🌙 Вечерний опрос: /evening')
+    from database import metrics
+    from database.db import user_today
+    if metrics.available():
+        if not metrics.questions(user_id, period) or metrics.is_complete(user_id, user_today(user_id), period):
+            return
+        if metrics.answers(user_id, user_today(user_id), period):
+            text = 'Продолжить утренний опрос: /morning' if period == 'morning' else 'Продолжить вечерний опрос: /evening'
     try:
         await bot.send_message(user['private_chat_id'], text)
     except TelegramForbiddenError:
@@ -32,6 +41,7 @@ def reschedule_notifications(bot, user_id):
     settings = get_user_settings(user_id)
     for offset, period in enumerate(('morning', 'evening')):
         job_id = f'{period}:{user_id}'
+        # Владелец в ID: смена времени не затрагивает чужие уведомления.
         if scheduler.get_job(job_id):
             scheduler.remove_job(job_id)
         if (not settings or not settings[offset + 2]

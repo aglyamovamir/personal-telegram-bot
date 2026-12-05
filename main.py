@@ -1,12 +1,18 @@
+# Точка входа: собирает бота, доступ, обработчики и расписание уведомлений.
+# Начинай чтение проекта здесь; краткое объяснение — в README.md.
 import asyncio
+import argparse
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Configuration must be loaded before importing modules that read DB_PATH.
+# Настройки нужны до импортов: database.db читает DB_PATH при импорте.
 load_dotenv()
 
 from aiogram import Bot, Dispatcher
+from aiogram.types import BotCommand
+from chat import CaptureMessages
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
 from access import PrivateAccessMiddleware, allowed_telegram_ids
@@ -19,10 +25,34 @@ from handlers.program_editor import router as program_editor_router
 from scheduler import scheduler, schedule_all_notifications
 
 
+def prepare_release_database():
+    """Разрешён только явный путь: случайную локальную базу не выбираем."""
+    from database import db
+    from database.migrations_v5 import prepare_for_deployment
+
+    selected = os.environ.get('DB_PATH', '').strip()
+    if not selected or not Path(selected).is_absolute():
+        raise RuntimeError('Для обновления задайте DB_PATH — абсолютный путь к постоянной базе Amvera.')
+    if Path(selected).resolve() != Path(db.DB_PATH).resolve():
+        raise RuntimeError('DB_PATH изменился после загрузки настроек. Обновление остановлено.')
+    init_db()  # До переноса проверяем существующую v4/v5 и владельца.
+    prepare_for_deployment(selected)
+    init_db(required_version=5)
+
+
 async def main():
-    init_db()  # Validate only; legacy schemas require the explicit offline tool.
-    allowed_telegram_ids()  # Refuse startup with missing/invalid access policy.
+    init_db(required_version=5)  # Обычный запуск только проверяет готовую схему.
+    allowed_telegram_ids()  # Ошибочная политика доступа останавливает запуск.
     bot = Bot(token=os.environ['BOT_TOKEN'])
+    bot.session.middleware(CaptureMessages())
+    await bot.set_my_commands([
+        BotCommand(command='metrics', description='Мои показатели'),
+        BotCommand(command='programs', description='Мои программы'),
+        BotCommand(command='change_time', description='Время напоминаний'),
+        BotCommand(command='instructions', description='Инструкция'),
+        BotCommand(command='help', description='Как записывать подходы'),
+        BotCommand(command='resume', description='Продолжить тренировку'),
+    ])
     dp = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
     dp.message.outer_middleware(PrivateAccessMiddleware())
     dp.callback_query.outer_middleware(PrivateAccessMiddleware())
@@ -43,4 +73,10 @@ async def main():
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Telegram-бот «Братка»')
+    parser.add_argument('--prepare-v5', action='store_true',
+                        help='перед запуском проверить копию и обновить выбранную DB_PATH до v5')
+    args = parser.parse_args()
+    if args.prepare_v5:
+        prepare_release_database()
     asyncio.run(main())

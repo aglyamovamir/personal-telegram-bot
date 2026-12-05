@@ -1,3 +1,5 @@
+# Миграция v3: архив программ и версия для защиты от устаревшего редактирования.
+# Административный шаг над офлайн-копией, не обработка сообщений.
 """Explicit v2 -> v3: program archive and optimistic editor revisions."""
 import argparse
 import sqlite3
