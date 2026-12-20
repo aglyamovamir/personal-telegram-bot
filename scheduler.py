@@ -18,6 +18,33 @@ logger = logging.getLogger(__name__)
 REMINDER_WINDOW = timedelta(minutes=30)
 
 
+def reminder_status(user_id):
+    user = get_user(user_id)
+    settings = get_user_settings(user_id)
+    zone = ZoneInfo(user['timezone'])
+    lines = [f"Время бота {datetime.now(zone):%H:%M} · {zone}"]
+    if not settings:
+        return '\n'.join(lines + ['Расписание ещё не задано.'])
+    with db._connection() as c:
+        for i, period in enumerate(('morning', 'evening')):
+            clock = settings[i] if settings[i+2] else 'выключено'
+            last = c.execute("""SELECT sent_at FROM chat_messages WHERE user_id=? AND scope LIKE ?
+                                ORDER BY sent_at DESC LIMIT 1""", (user_id, f'reminder:{period}:%')).fetchone()
+            delivery = datetime.fromisoformat(last[0]).astimezone(zone).strftime('%d.%m %H:%M') if last else 'пока нет'
+            lines.append(f'{metrics.PERIODS[period]} · {clock} · последняя отправка {delivery}')
+    lines.append('За заполненный опрос напоминание не приходит.')
+    return '\n'.join(lines)
+
+
+def reminder_time(value):
+    for fmt in ('%H:%M', '%H:%M:%S'):
+        try:
+            return datetime.strptime(value.strip(), fmt).time()
+        except ValueError:
+            continue
+    raise ValueError('Некорректное время напоминания.')
+
+
 async def send_reminder(bot, user_id, period, *, day=None):
     if period not in ('morning', 'evening'):
         raise ValueError('Неизвестный период напоминания.')
@@ -36,7 +63,8 @@ async def send_reminder(bot, user_id, period, *, day=None):
         with db._connection() as c:
             if c.execute('SELECT 1 FROM chat_messages WHERE user_id=? AND scope=? LIMIT 1', (user_id, scope)).fetchone():
                 return
-        if not metrics.questions(user_id, period) or metrics.is_complete(user_id, day, period):
+        if metrics.is_complete(user_id, day, period):
+            logger.info('Reminder skipped: no unanswered questions (user %s, %s)', user_id, period)
             return
         if metrics.answers(user_id, day, period):
             text = 'Продолжить утренний опрос: /morning' if period == 'morning' else 'Продолжить вечерний опрос: /evening'
@@ -72,7 +100,11 @@ async def send_due_reminders(bot, *, now=None):
             for offset, period in enumerate(('morning', 'evening')):
                 if not settings[offset + 2]:
                     continue
-                clock = datetime.strptime(settings[offset], '%H:%M').time()
+                try:
+                    clock = reminder_time(settings[offset])
+                except ValueError:
+                    logger.warning('Invalid reminder time (user %s, %s)', user_id, period)
+                    continue
                 # Вчерашнее 23:50 может быть ещё актуально в 00:05 после запуска.
                 for day in (local.date(), local.date() - timedelta(days=1)):
                     scheduled = datetime.combine(day, clock, zone)

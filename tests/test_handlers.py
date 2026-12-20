@@ -488,3 +488,25 @@ class ReminderTests(TelegramTestCase):
         self.assertEqual(db.get_user_settings(self.uid), ('08:00', '23:00', 1, 1))
         await send_due_reminders(self.bot, now=datetime(2026, 11, 9, 5, 10, tzinfo=timezone.utc))
         self.assertEqual(len(self.reminders()), 1)
+
+    async def test_release_adds_missing_owner_only_once_and_preserves_changes(self):
+        self.assertTrue(db.ensure_owner_schedule('08:30', '21:00'))
+        self.assertIsNone(db.get_user_settings(self.friend))
+        self.assertEqual(len(list(Path(db.DB_PATH).parent.glob('*.before-reminders-*.backup'))), 1)
+        db.save_user_settings(self.uid, '10:00', '20:30')
+        self.assertFalse(db.ensure_owner_schedule('08:30','21:00'))
+        self.assertEqual(db.get_user_settings(self.uid), ('10:00','20:30',1,1))
+        await send_due_reminders(self.bot, now=datetime(2026,11,9,7,0,tzinfo=timezone.utc))
+        self.assertEqual([m.chat_id for m in self.reminders()], [111])
+        await self.send(111, '/change_time')
+        self.assertIn('Europe/Moscow', self.reminders()[-1].text)
+        self.assertIn('10:00', self.reminders()[-1].text)
+        await self.click(111,'schedule:keep')
+        self.assertEqual(db.get_user_settings(self.uid)[:2], ('10:00','20:30'))
+
+    async def test_invalid_morning_does_not_block_legacy_evening(self):
+        with db._connection(True) as c:
+            c.execute('INSERT INTO user_settings VALUES (?,?,?,?,?)', (self.uid,'bad','21:15:00',1,1))
+        await send_due_reminders(self.bot, now=datetime(2026,11,9,18,15,tzinfo=timezone.utc))
+        self.assertEqual(len(self.reminders()), 1)
+        self.assertIn('Вечерний', self.reminders()[-1].text)

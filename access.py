@@ -58,6 +58,15 @@ class PrivateAccessMiddleware(BaseMiddleware):
         analytics_input = current and current.startswith('AnalyticsState:')
         can_pause = (survey and (current is None or current.startswith('WorkoutState:')
                                 or current.startswith('DailySurveyState:'))) or analytics_input
+        menu_texts = {'🌅 Утро','🌙 Вечер','🏋️ Тренировка','📊 Аналитика','Мои программы','🗂 Мои программы'}
+        if (not callback and current and current.startswith('DailyEditState:')
+                and (text.startswith('/') or text in menu_texts)):
+            from handlers.daily import finish_day_edit
+            closing = text.split()[0].split('@')[0] == '/cancel'
+            await finish_day_edit(message, state, user['id'], closing=closing)
+            if closing:
+                return
+            current = None
         if not callback and starts_dialog and (current or get_active_workout(user['id'])) and not can_pause:
             await message.answer('Сначала закончите текущий ввод. Для тренировки: /exit или /cancel.')
             return
@@ -74,7 +83,6 @@ class PrivateAccessMiddleware(BaseMiddleware):
             saved = await state.get_data()
             scope = None
             if current.startswith('WorkoutState:') and saved.get('workout_id'):
-                menu_texts = {'🌅 Утро','🌙 Вечер','🏋️ Тренировка','📊 Аналитика','Мои программы','🗂 Мои программы'}
                 workout_controls = ('postpone:','finish:','fix:','endfix:','deleteworkout:','keepworkout:')
                 is_control = callback and (event.data or '').startswith(workout_controls)
                 is_input = not callback and (text in {'/exit','/cancel'} or not text.startswith('/'))

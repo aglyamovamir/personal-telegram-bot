@@ -1,6 +1,7 @@
 """Only temporary SQLite databases, fake Telegram and in-memory PNGs."""
 import asyncio
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from io import BytesIO
@@ -60,7 +61,7 @@ class AnalyticsDatabaseTests(TemporaryDatabaseTestCase):
         history = db.get_history_workout(self.user_id, first)
         _, backup_path = db.backup_history_workout(self.user_id, first, db.history_fingerprint(history))
         db.delete_history_workout(self.user_id, first, db.history_fingerprint(history))
-        with sqlite3.connect(backup_path) as backup:
+        with closing(sqlite3.connect(backup_path)) as backup:
             self.assertEqual(list(backup.iterdump()), before)
         self.assertEqual(set(facts.load(self.user_id)['records']), {second})
         self.assertEqual(db.get_active_workout(self.user_id)[0], active)

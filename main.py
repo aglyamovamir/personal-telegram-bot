@@ -2,6 +2,7 @@
 # Начинай чтение проекта здесь; краткое объяснение — в README.md.
 import asyncio
 import argparse
+import logging
 import os
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from access import PrivateAccessMiddleware, allowed_telegram_ids
 from database.db import init_db
 from handlers.start import router as start_router
 from handlers.start import finish_exports
-from handlers.daily import router as daily_router, configure_scheduler
+from handlers.daily import router as daily_router
 from handlers.today import router as today_router
 from handlers.analytics import router as analytics_router
 from handlers.program_editor import router as program_editor_router
@@ -48,6 +49,7 @@ async def main():
     bot.session.middleware(CaptureMessages())
     await bot.set_my_commands([
         BotCommand(command='metrics', description='Мои показатели'),
+        BotCommand(command='edit_day', description='Исправить или заполнить день'),
         BotCommand(command='programs', description='Мои программы'),
         BotCommand(command='change_time', description='Время напоминаний'),
         BotCommand(command='instructions', description='Инструкция'),
@@ -63,7 +65,6 @@ async def main():
     dp.include_router(program_editor_router)
     dp.include_router(daily_router)
     dp.include_router(today_router)
-    configure_scheduler(bot)
     scheduler.start()
     try:
         schedule_all_notifications(bot)
@@ -79,7 +80,17 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Telegram-бот «Братка»')
     parser.add_argument('--prepare-v5', action='store_true',
                         help='перед запуском проверить копию и обновить выбранную DB_PATH до v5')
+    parser.add_argument('--owner-reminders', nargs=2, metavar=('MORNING', 'EVENING'),
+                        help='создать расписание владельца при первом запуске, если оно отсутствует')
     args = parser.parse_args()
+    logging.basicConfig(level=logging.WARNING)
+    logging.getLogger('scheduler').setLevel(logging.INFO)
+    if args.owner_reminders and not args.prepare_v5:
+        parser.error('--owner-reminders требует --prepare-v5')
     if args.prepare_v5:
         prepare_release_database()
+        if args.owner_reminders:
+            from database.db import ensure_owner_schedule
+            if ensure_owner_schedule(*args.owner_reminders):
+                print('Создано отсутствовавшее расписание владельца.', flush=True)
     asyncio.run(main())

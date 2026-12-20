@@ -307,3 +307,78 @@ class MetricFlowTests(TelegramTestCase):
         await self.send(111,'3')
         self.assertEqual(facts.weekly_progress(self.uid)['target'],3)
         self.assertIsNone(facts.weekly_progress(self.friend))
+
+
+class DayEditorTests(TelegramTestCase):
+    def control(self, suffix):
+        message = self.session.delivered[-1]
+        return next(b.callback_data for row in message.reply_markup.inline_keyboard
+                    for b in row if b.callback_data.endswith(':' + suffix))
+
+    async def test_empty_day_batch_and_one_final_card(self):
+        day = '2025-03-12'
+        await self.send(111, '/edit_day')
+        await self.send(111, '12.03.2025')
+        self.assertIsNone(db.get_daily_metrics(self.uid, day))
+        await self.send(111, '4 88\n8 -1')
+        self.assertIsNone(db.get_daily_metrics(self.uid, day))
+        self.assertFalse(metrics.answers(self.uid, day, 'morning'))
+        await self.send(111, '4 88\n8 4900\n3 7:01')
+        old = self.control('pick:5')
+        await self.click(111, old)
+        choose = self.control('set:8')
+        await self.click(111, choose)
+        await self.click(111, choose)
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[3:6], (421, 88, 8))
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[8], 4900)
+        self.assertIsNone(db.get_daily_metrics(self.friend, day))
+        with patch('handlers.daily.export_enabled', return_value=True), patch('handlers.daily.safe_sync_daily_metrics') as sync:
+            await self.click(111, self.control('done'))
+            sync.assert_called_once_with(self.uid, day)
+        final = self.session.delivered[-1]
+        self.assertIn('Шаги · — → 4900', final.text)
+        self.assertIn('Продуктивность', final.text)
+        self.assertIsNone(await self.context(111).get_state())
+        deleted = {r.message_id for r in self.session.requests if isinstance(r, DeleteMessage)}
+        self.assertTrue({1,2,3,4}.issubset(deleted))
+        self.assertNotIn(final.message_id, deleted)
+        self.assertIsNone(chat.card(self.uid, 'day-editor'))
+        await self.click(111, old)
+        self.assertIsNone(await self.context(111).get_state())
+
+    async def test_fill_only_gaps_and_keep_other_users_answers(self):
+        day = '2025-04-01'
+        db.save_morning_metrics(self.uid, day, '23:42','08:10',485,90)
+        metrics.run(self.uid, day, 'evening')
+        await self.send(111, '/edit_day 01.04.2025')
+        await self.click(111, self.control('fill'))
+        for rating in (8, 3, 6):
+            await self.click(111, self.control(f'set:{rating}'))
+        await self.send(111, '0')
+        await self.send(111, '1:20')
+        self.assertEqual(db.get_daily_metrics(self.uid, day)[1:], ('23:42','08:10',485,90,8,3,6,0,80))
+        self.assertIsNone(metrics.unfinished(self.uid, 'evening'))
+        await self.click(111, self.control('done'))
+        self.assertNotIn('Заснул', self.session.delivered[-1].text)
+
+    async def test_custom_question_separate_periods_and_stale_button(self):
+        qid = metrics.create_question(self.uid,'Силы','Сколько сил?', 'number')
+        for period in metrics.PERIODS:
+            metrics.configure(self.uid,period,qid,'add')
+        await self.send(111,'/edit_day')
+        today = self.control('today')
+        await self.click(111, today)
+        await self.send(111, '10 3,5\n11 8')
+        day = db.user_today(self.uid)
+        self.assertEqual(metrics.answers(self.uid,day,'morning')[qid],3.5)
+        self.assertEqual(metrics.answers(self.uid,day,'evening')[qid],8)
+        await self.click(111, self.control('pick:10'))
+        await self.click(111, self.control('set:skip'))
+        self.assertIsNone(metrics.answers(self.uid,day,'morning')[qid])
+        self.assertEqual(metrics.answers(self.uid,day,'evening')[qid],8)
+        await self.send(111,'/cancel')
+        await self.send(111,'/edit_day')
+        await self.click(111, today)
+        self.assertNotIn('selected_date', await self.context(111).get_data())
+        await self.click(111,self.control('done'))
+        self.assertIsNone(await self.context(111).get_state())

@@ -184,3 +184,62 @@ class DailySheetsTests(TemporaryDatabaseTestCase):
         self.assertEqual(self.client.rows['Workouts'][1][-1],0)
         self.assertEqual(self.client.rows['Sets'][1][-1],0)
         self.assertEqual(self.client.rows['Sets'][1][8],25)
+
+    def prepare_restore(self):
+        from database import programs, sessions
+        from program_fixtures import seed_catalog, import_legacy_program
+        seed_catalog()
+        import_legacy_program(self.user_id)
+        day = programs.get_active_program(self.user_id)['days'][0]
+        session = sessions.start_day(self.user_id, day['id'])
+        wid = session['workout_id']
+        sessions.complete_exercise(self.user_id, wid, 0, [dict(weight=10, reps=5, is_warmup=False)])
+        db.finish_workout(self.user_id, wid)
+        with db._connection(True) as c:
+            c.execute('UPDATE workouts SET started_at=?,finished_at=? WHERE id=?',
+                      ('2025-03-03T10:00:00+03:00', '2025-03-03T10:10:00+03:00', wid))
+        eid = day['exercises'][1]['exercise_id']
+        return wid, ('03.03.2025 0:45 9:01 8:00 77 5 6 7 1234 0:56\n'
+                     f'workout 03.03.2025 11:00\n{eid} 10 5 | 20 5 2 ; 15.5 4')
+
+    def test_restore_backup_owner_repeat_and_sheets_after_lost_response(self):
+        from database import recovery
+        wid, text = self.prepare_restore()
+        other = db.get_or_create_user(222,222)['id']
+        with self.assertRaises(ValueError):
+            recovery.restore(other, text)
+        fingerprint, _ = recovery.restore(self.user_id, text)
+        self.assertIsNone(db.get_daily_metrics(self.user_id, '2025-03-03'))
+        result = recovery.restore(self.user_id, text, confirm=fingerprint)
+        self.assertEqual(result, (['2025-03-03'],wid))
+        self.assertEqual(db.get_workout(self.user_id,wid)[3],'2025-03-03T11:00:00+03:00')
+        self.assertEqual(len(db.get_workout_sets(self.user_id,wid)),5)
+        self.assertIsNone(db.get_daily_metrics(other, '2025-03-03'))
+        self.client.fail_append_once = 'Sets'
+        with self.assertRaises(TimeoutError):
+            sheets.sync_restored(self.user_id, *result)
+        token, _ = recovery.restore(self.user_id, text)
+        self.assertEqual(recovery.restore(self.user_id, text, confirm=token), result)
+        sheets.sync_restored(self.user_id, *result)
+        sheets.sync_restored(self.user_id, *result)
+        self.assertEqual(len(list(self.db_path.parent.glob('*.before-restore-*.backup'))),1)
+        self.assertEqual(len(self.client.rows['Sets']),6)
+        self.assertEqual(self.client.rows['Workouts'][1][5:], [60,5,4,312.0])
+        self.assertEqual(self.client.rows['Daily'][1][5:11],[1234,56/1440,'Да',5,6,7])
+        self.assertEqual(len(self.client.rows['Daily']),2)
+        with self.assertRaises(ValueError):
+            recovery.restore(self.user_id, text.replace('15.5', '19.5'))
+
+    def test_restore_conflict_or_backup_failure_changes_nothing(self):
+        from database import recovery
+        wid, text = self.prepare_restore()
+        token, _ = recovery.restore(self.user_id, text)
+        with patch.object(db,'backup_locked',side_effect=OSError('unavailable')), self.assertRaises(OSError):
+            recovery.restore(self.user_id,text,confirm=token)
+        self.assertIsNone(db.get_daily_metrics(self.user_id,'2025-03-03'))
+        db.save_morning_metrics(self.user_id,'2025-03-03','00:45','09:01',480,99)
+        with self.assertRaises(ValueError):
+            recovery.restore(self.user_id,text,confirm=token)
+        self.assertEqual(len(db.get_workout_sets(self.user_id,wid)),1)
+        self.assertEqual(db.get_daily_metrics(self.user_id,'2025-03-03')[4],99)
+        self.assertFalse(self.client.writes)

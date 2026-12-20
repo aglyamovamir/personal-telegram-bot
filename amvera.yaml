@@ -7,7 +7,7 @@ build:
   requirementsPath: requirements.txt
   useCache: true
 run:
-  command: python main.py --prepare-v5
+  command: python main.py --prepare-v5 --owner-reminders 09:00 23:00
   containerPort: 3000
   servicePort: 3000
   persistenceMount: /data

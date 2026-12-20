@@ -258,23 +258,43 @@ def unfinished(user_id, period):
 
 
 def save_answer(user_id, day, period, question_id, value, *, missing=False):
-    date.fromisoformat(day)
     with db._connection(True) as c:
-        q = question(user_id, question_id, c)
-        if period not in PERIODS or (missing and q['required']):
-            raise ValueError('Этот вопрос нужно заполнить.')
-        # На входе текст пользователя; преобразуем его ровно один раз.
-        value = None if missing else parse_answer(q, value)
-        # Весь составной ответ заменяется одной записью: старые БЖУ не прилипнут.
-        c.execute('''INSERT INTO metric_answers VALUES (?,?,?,?,?,?)
-            ON CONFLICT(user_id,date,period,question_id) DO UPDATE SET value=excluded.value,missing=excluded.missing''',
-            (user_id, day, period, question_id, json.dumps(None if missing else value, ensure_ascii=False), int(missing)))
-        if BASE_PERIOD.get(q['code']) == period:
-            field = q['code']
-            now = db._now(c, user_id)
-            c.execute(f'''INSERT INTO daily_metrics(user_id,date,{field},created_at,updated_at) VALUES (?,?,?,?,?)
-                ON CONFLICT(user_id,date) DO UPDATE SET {field}=excluded.{field},updated_at=excluded.updated_at''',
-                (user_id, day, None if missing else value, now, now))
+        write_answer(c, user_id, day, period, question_id, value, missing=missing)
+
+
+def write_answer(c, user_id, day, period, question_id, text, *, missing=False):
+    date.fromisoformat(day)
+    q = question(user_id, question_id, c)
+    if period not in PERIODS or (missing and q['required']):
+        raise ValueError('Этот вопрос нужно заполнить.')
+    value = None if missing else parse_answer(q, text)
+    c.execute("""INSERT INTO metric_answers VALUES (?,?,?,?,?,?)
+        ON CONFLICT(user_id,date,period,question_id) DO UPDATE SET value=excluded.value,missing=excluded.missing""",
+        (user_id, day, period, question_id, json.dumps(value, ensure_ascii=False), int(missing)))
+    if BASE_PERIOD.get(q['code']) == period:
+        field = q['code']
+        now = db._now(c, user_id)
+        c.execute(f"""INSERT INTO daily_metrics(user_id,date,{field},created_at,updated_at) VALUES (?,?,?,?,?)
+            ON CONFLICT(user_id,date) DO UPDATE SET {field}=excluded.{field},updated_at=excluded.updated_at""",
+            (user_id, day, value, now, now))
+
+
+def close_answered_runs(c, user_id, day):
+    # Не создаём опрос при просмотре даты. Закрываем только заполненный снимок.
+    for run_id, period, raw in c.execute("""SELECT id,period,questions FROM metric_runs
+            WHERE user_id=? AND date=? AND completed=0""", (user_id, day)).fetchall():
+        ids = {r[0] for r in c.execute("""SELECT question_id FROM metric_answers
+            WHERE user_id=? AND date=? AND period=?""", (user_id, day, period))}
+        if all(q['id'] in ids for q in json.loads(raw)):
+            c.execute('UPDATE metric_runs SET completed=1 WHERE id=?', (run_id,))
+
+
+def edit_answers(user_id, day, changes):
+    """Проверяем и сохраняем все строки одного сообщения в общей транзакции."""
+    with db._connection(True) as c:
+        for (period, qid), text in changes.items():
+            write_answer(c, user_id, day, period, qid, text, missing=text is None)
+        close_answered_runs(c, user_id, day)
 
 
 def complete(user_id, day, period):

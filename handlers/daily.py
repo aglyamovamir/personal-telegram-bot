@@ -1,30 +1,22 @@
 # Диалоги утренних / вечерних метрик, смены времени и редактирования дневника.
 # FSM хранит временный ввод; законченный ответ записывается в SQLite до экспорта.
-from datetime import datetime
 import asyncio
+import logging
+from datetime import datetime, timedelta
+from html import escape
 from uuid import uuid4
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from database.db import (
-    save_morning_metrics,
-    save_evening_metrics,
-    save_user_settings,
-    get_user_settings,
-    get_daily_metrics,
-    update_daily_metric,
-    user_today,
-)
-
-from google_sheets import safe_sync_daily_metrics
-from states.daily import (
-    DailyScheduleState,
-    DailyEditState,
-)
-from scheduler import reschedule_notifications
+import chat
+from database import metrics, recovery
+from database.db import get_active_workout, save_user_settings, user_today
+from google_sheets import export_enabled, safe_sync_daily_metrics, sync_restored
+from scheduler import reminder_status, reschedule_notifications
+from states.daily import DailyEditState, DailyScheduleState, DailySurveyState, MetricSettingsState
 
 router = Router()
 
@@ -35,31 +27,6 @@ def parse_clock_time(value):
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         raise ValueError
     return hour, minute
-
-
-def parse_duration_minutes(value):
-    # Длительность может быть больше суток; храним её целым числом минут.
-    hour, minute = map(int, value.split(":"))
-    if hour < 0 or not 0 <= minute <= 59:
-        raise ValueError
-    return hour * 60 + minute
-
-
-def configure_scheduler(bot):
-    global _scheduler_bot
-    _scheduler_bot = bot
-
-_scheduler_bot = None
-
-
-# Один цикл обслуживает и готовые, и собственные вопросы.
-from html import escape
-from aiogram import F
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
-from database import metrics
-from database.db import get_active_workout
-from states.daily import DailySurveyState, MetricSettingsState
-import chat
 
 
 def controls(rows):
@@ -114,6 +81,11 @@ async def ask_next(message, state, user_id):
     scope = f'daily:{saved["id"]}'
     chat.track(message, user_id, scope)
     prefix = f'mt:answer:{saved["id"]}:{q["id"]}:{token}:'
+    prompt, rows = answer_controls(q, prefix)
+    await message.answer(escape(prompt), parse_mode='HTML', reply_markup=controls(rows) if rows else None)
+
+
+def answer_controls(q, prefix):
     rows = []
     hint = ''
     if q['kind'] == 'scale':
@@ -131,7 +103,7 @@ async def ask_next(message, state, user_id):
                       'text': 'Введи ответ текстом.'}.get(q['kind'], '')
     if not q['required']:
         rows.append([('Нет данных', prefix + 'skip')])
-    await message.answer(escape(q['prompt'] + hint), parse_mode='HTML', reply_markup=controls(rows) if rows else None)
+    return q['prompt'] + hint, rows
 
 
 async def start_survey(message, state, user_id, period, day=None, *, extend=False):
@@ -421,24 +393,16 @@ async def settings_value(message: Message, state: FSMContext, user_id: int):
 
 @router.message(Command("change_time"))
 async def change_time_start(message: Message, state: FSMContext, user_id: int):
-    settings = get_user_settings(user_id)
-
-    if settings:
-        morning_time, evening_time, _morning_enabled, _evening_enabled = settings
-        current = (
-            f"Текущее расписание:\n"
-            f"🌅 Утро: {morning_time}\n"
-            f"🌙 Вечер: {evening_time}\n\n"
-        )
-    else:
-        current = ""
-
     await state.set_state(DailyScheduleState.morning_time)
-    await message.answer(
-        f"{current}"
-        "Во сколько присылать утренний опрос?\n"
-        "Например: 07:30"
-    )
+    await message.answer(reminder_status(user_id) + "\n\nВо сколько присылать утренний опрос? Например, 07:30.",
+                         reply_markup=controls([[('Оставить как есть', 'schedule:keep')]]))
+
+
+@router.callback_query(DailyScheduleState.morning_time, F.data == 'schedule:keep')
+async def keep_schedule(callback: CallbackQuery, state: FSMContext, user_id: int):
+    await state.clear()
+    await callback.answer()
+    await callback.message.edit_text(reminder_status(user_id))
 
 
 @router.message(DailyScheduleState.morning_time)
@@ -483,181 +447,289 @@ async def schedule_evening_time(message: Message, state: FSMContext, user_id: in
         morning_time=data["morning_time"],
         evening_time=value,
     )
-    
-    if _scheduler_bot is not None:
-        reschedule_notifications(_scheduler_bot, user_id)
-
+    reschedule_notifications(message.bot, user_id)
     await state.clear()
-
-    await message.answer(
-        "✅ Расписание сохранено!\n\n"
-        f"🌅 Утро: {data['morning_time']}\n"
-        f"🌙 Вечер: {value}"
-    )
+    await message.answer("✅ Расписание сохранено!\n\n" + reminder_status(user_id))
 
 
-@router.message(Command("edit_day"))
-async def edit_day_start(message: Message, state: FSMContext):
+@router.message(Command('edit_day'))
+async def edit_day_start(message: Message, state: FSMContext, user_id: int):
+    scope = 'edit:' + uuid4().hex
+    await state.set_data({'edit_scope': scope, 'changes': set()})
     await state.set_state(DailyEditState.date)
+    chat.track(message, user_id, scope)
+    arg = message.text.split(maxsplit=1)
+    if len(arg) == 2:
+        await open_day(message, state, user_id, arg[1])
+        return
+    await date_prompt(message, state, user_id)
 
-    await message.answer(
-        "✏️ Редактирование дневных показателей\n\n"
-        "Введи дату, данные за которую хочешь изменить.\n"
-        "Формат: ДД.ММ.ГГГГ\n"
-        "Например: 01.11.2026"
-    )
+
+async def editor_panel(message, state, user_id, text, rows):
+    token = uuid4().hex[:10]
+    await state.update_data(edit_token=token)
+    buttons = [[(label, f'ed:{token}:{action}') for label, action in row] for row in rows]
+    await chat.send_card(message, user_id, 'day-editor', text, controls(buttons))
 
 
-@router.message(DailyEditState.date)
-async def edit_day_date(message: Message, state: FSMContext, user_id: int):
+async def date_prompt(message, state, user_id, error=''):
+    await editor_panel(message, state, user_id,
+        error + '<b>✏️ Исправить или заполнить день</b>\nВыбери день или пришли дату в формате ДД.ММ.ГГГГ.',
+        [[('Сегодня', 'today'), ('Вчера', 'yesterday')], [('Закрыть', 'done')]])
+
+
+def day_answers(user_id, day):
+    return {period: metrics.answers(user_id, day, period) for period in metrics.PERIODS}
+
+
+def day_fields(user_id, answers):
+    # Сохраняем номера 1–9. Дополнительно показываем личные и архивные ответы.
+    catalog = metrics.questions(user_id)
+    fields = [(metrics.BASE_PERIOD[q['code']], q) for q in catalog if q['code'] in metrics.BASE_PERIOD]
+    for period in metrics.PERIODS:
+        ids = {q['id'] for q in metrics.questions(user_id, period)}
+        ids.update(answers[period])
+        fields.extend((period, q) for q in catalog
+                      if q['id'] in ids and metrics.BASE_PERIOD.get(q['code']) != period)
+    return fields
+
+
+def field_name(period, q):
+    if metrics.BASE_PERIOD.get(q['code']) == period:
+        return q['name']
+    return q['name'] + (' · утро' if period == 'morning' else ' · вечер')
+
+
+def short_value(q, values):
+    if q['id'] not in values:
+        return '—'
+    text = ' '.join(metrics.format_value(q, values[q['id']]).split())
+    return text if len(text) <= 52 else text[:51] + '…'
+
+
+async def open_day(message, state, user_id, text):
     try:
-        selected_date = datetime.strptime(
-            (message.text or "").strip(), "%d.%m.%Y"
-        ).date().isoformat()
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Некорректная дата.\n"
-            "Используй формат ДД.ММ.ГГГГ, например: 01.11.2026"
-        )
+        day = datetime.strptime(text.strip(), '%d.%m.%Y').date().isoformat()
+    except ValueError:
+        await date_prompt(message, state, user_id, 'Не понял дату. Например, 05.12.2026.\n')
         return
-
-    metrics = get_daily_metrics(user_id, selected_date)
-
-    if metrics is None:
-        await message.answer(
-            "За эту дату нет сохранённых показателей."
-        )
-        await state.clear()
+    if day > user_today(user_id):
+        await date_prompt(message, state, user_id, 'Выбери сегодняшний или прошедший день.\n')
         return
-
-    await state.update_data(selected_date=selected_date)
-    await state.set_state(DailyEditState.field)
-
-    labels = [
-        "Время засыпания",
-        "Время пробуждения",
-        "Продолжительность сна",
-        "Показатель сна",
-        "Продуктивность",
-        "Стресс",
-        "Настроение",
-        "Количество шагов",
-        "Экранное время",
-    ]
-
-    values = metrics[1:]
-
-    lines = []
-    for i, (label, value) in enumerate(zip(labels, values), start=1):
-        if value is None:
-            display_value = "Не заполнено"
-        elif i in (3, 9):
-            display_value = f"{value // 60}:{value % 60:02d}"
-        else:
-            display_value = str(value)
-
-        lines.append(f"{i}. {label}: {display_value}")
-
-    await message.answer(
-        f"Данные за {datetime.strptime(selected_date, '%Y-%m-%d').strftime('%d.%m.%Y')}:\n\n"
-        + "\n".join(lines)
-        + "\n\n"
-        "Введи номер показателя, который хочешь изменить (1–9)."
-    )
+    initial = day_answers(user_id, day)
+    fields = day_fields(user_id, initial)
+    await state.update_data(selected_date=day, fields=fields, initial=initial, page=0)
+    await edit_menu(message, state, user_id)
 
 
-@router.message(DailyEditState.field)
-async def edit_day_field(message: Message, state: FSMContext):
-    try:
-        choice = int((message.text or "").strip())
-    except (ValueError, AttributeError):
-        await message.answer("Введи номер показателя от 1 до 9.")
-        return
-
-    fields = {
-        1: ("sleep_start", "Время засыпания", "ЧЧ:ММ, например 23:40"),
-        2: ("wake_time", "Время пробуждения", "ЧЧ:ММ, например 08:10"),
-        3: ("sleep_duration_minutes", "Продолжительность сна", "ЧЧ:ММ, например 7:42"),
-        4: ("sleep_score", "Показатель сна", "Число от 0 до 100"),
-        5: ("productivity", "Продуктивность", "Число от 1 до 10"),
-        6: ("stress", "Стресс", "Число от 1 до 10"),
-        7: ("mood", "Настроение", "Число от 1 до 10"),
-        8: ("steps", "Количество шагов", "Целое неотрицательное число"),
-        9: ("screen_time_minutes", "Экранное время", "ЧЧ:ММ, например 5:12"),
-    }
-
-    if choice not in fields:
-        await message.answer("Введи номер показателя от 1 до 9.")
-        return
-
-    field, label, instruction = fields[choice]
-
-    await state.update_data(edit_field=field)
-    await state.set_state(DailyEditState.value)
-
-    await message.answer(
-        f"Выбран показатель: {label}\n\n"
-        f"Введи новое значение.\n"
-        f"Формат: {instruction}"
-    )
-
-
-@router.message(DailyEditState.value)
-async def edit_day_value(message: Message, state: FSMContext, user_id: int):
+async def edit_menu(message, state, user_id, error=''):
     data = await state.get_data()
-    field = data["edit_field"]
-    value = (message.text or "").strip()
+    day, fields, page = data['selected_date'], data['fields'], data['page']
+    await state.set_state(DailyEditState.field)
+    values = day_answers(user_id, day)
+    rows = []
+    for i, (period, q) in enumerate(fields[page:page+10], page+1):
+        label = f'{i}. {field_name(period, q)} · {short_value(q, values[period])}'
+        rows.append([(label, f'pick:{i}')])
+    nav = []
+    if page:
+        nav.append(('←', 'prev'))
+    if page+10 < len(fields):
+        nav.append(('→', 'next'))
+    if nav:
+        rows.append(nav)
+    if any(q['id'] not in values[period] for period, q in fields):
+        rows.append([('Заполнить пропуски', 'fill')])
+    rows.append([('✅ Готово' if data['changes'] else 'Закрыть', 'done')])
+    text = (f'<b>✏️ {day_label(day)}</b>\nВыбери показатель. Ответы сохраняются сразу.\n'
+            'Можно прислать несколько строк одним сообщением, например\n<code>4 85\n8 6500</code>')
+    await editor_panel(message, state, user_id, text + error, rows)
 
-    try:
-        if field in ("sleep_start", "wake_time"):
-            hour, minute = parse_clock_time(value)
-            new_value = f"{hour:02d}:{minute:02d}"
 
-        elif field in ("sleep_duration_minutes", "screen_time_minutes"):
-            new_value = parse_duration_minutes(value)
-
-        else:
-            new_value = int(value)
-
-            if field == "sleep_score" and not 0 <= new_value <= 100:
-                raise ValueError
-
-            if field in ("productivity", "stress", "mood") and not 1 <= new_value <= 10:
-                raise ValueError
-
-            if field == "steps" and new_value < 0:
-                raise ValueError
-
-    except (ValueError, AttributeError):
-        await message.answer(
-            "Некорректное значение.\n"
-            "Проверь формат и попробуй ещё раз."
-        )
+async def edit_question(message, state, user_id, queue, error=''):
+    if not queue:
+        await edit_menu(message, state, user_id)
         return
+    data = await state.get_data()
+    period, q = data['fields'][queue[0]-1]
+    prompt, rows = answer_controls(q, 'set:')
+    if len(queue) > 1:
+        rows.append([('Оставить как есть', 'pass')])
+    rows.append([('К показателям', 'back'), ('Готово', 'done')])
+    await state.update_data(queue=queue)
+    await state.set_state(DailyEditState.value)
+    await editor_panel(message, state, user_id,
+        f'<b>{day_label(data["selected_date"])} · {escape(field_name(period, q))}</b>\n'
+        + escape(prompt) + error, rows)
 
-    selected_date = data["selected_date"]
 
-    updated = update_daily_metric(
-        user_id=user_id,
-        date=selected_date,
-        field=field,
-        value=new_value,
-    )
+async def apply_edits(message, state, user_id, entries):
+    data = await state.get_data()
+    changes = data['changes'].copy()
+    updates = {}
+    for index, text in entries:
+        if not 1 <= index <= len(data['fields']):
+            raise ValueError('Выбери номер из списка.')
+        period, q = data['fields'][index-1]
+        key = (period, q['id'])
+        if key in updates:
+            raise ValueError('Укажи каждый показатель один раз.')
+        updates[key] = text
+        changes.add(index)
+    metrics.edit_answers(user_id, data['selected_date'], updates)
+    await state.update_data(changes=changes)
+    if await state.get_state() == DailyEditState.value.state:
+        await edit_question(message, state, user_id, data['queue'][1:])
+    else:
+        await edit_menu(message, state, user_id)
 
-    if not updated:
-        await message.answer(
-            "Не удалось обновить данные: запись не найдена."
-        )
-        await state.clear()
-        return
 
+async def finish_day_edit(message, state, user_id, *, closing=False):
+    data = await state.get_data()
+    if closing:
+        chat.remember(user_id, data['edit_scope'], message)
+    day = data.get('selected_date')
+    if data['changes']:
+        lines = [f'<b>✅ Показатели за {day_label(day)}</b>']
+        values = day_answers(user_id, day)
+        for index in sorted(data['changes']):
+            period, q = data['fields'][index-1]
+            before = short_value(q, data['initial'][period])
+            after = short_value(q, values[period])
+            if data['initial'][period].get(q['id'], ...) != values[period].get(q['id'], ...):
+                lines.append(escape(f'{field_name(period, q)} · {before} → {after}'))
+        if len(lines) == 1:
+            lines.append('Значения не изменились.')
+        if export_enabled(user_id) and not await asyncio.to_thread(safe_sync_daily_metrics, user_id, day):
+            lines.append('Бот сохранил ответы. Google Таблицы не обновились.')
+        await chat.send_card(message, user_id, f'edit-result:{day}', '\n'.join(lines))
     await state.clear()
+    await chat.hide_card(message.bot, user_id, 'day-editor')
+    await chat.cleanup(message.bot, user_id, data['edit_scope'])
 
-    await asyncio.to_thread(safe_sync_daily_metrics,user_id,selected_date)
 
-    await message.answer(
-        "✅ Показатель успешно обновлён!\n\n"
-        f"Дата: {datetime.strptime(selected_date, '%Y-%m-%d').strftime('%d.%m.%Y')}\n"
-        f"Новое значение: {value}\n\n"
+@router.message(DailyEditState.date, F.text, ~F.text.startswith('/'))
+@router.message(DailyEditState.field, F.text, ~F.text.startswith('/'))
+@router.message(DailyEditState.value, F.text, ~F.text.startswith('/'))
+async def edit_day_input(message: Message, state: FSMContext, user_id: int):
+    data = await state.get_data()
+    chat.track(message, user_id, data['edit_scope'])
+    current = await state.get_state()
+    text = message.text.strip()
+    if current == DailyEditState.date.state:
+        await open_day(message, state, user_id, text)
+        return
+    try:
+        if current == DailyEditState.value.state:
+            await apply_edits(message, state, user_id, [(data['queue'][0], text)])
+        elif text.isdecimal() and 1 <= int(text) <= len(data['fields']):
+            await edit_question(message, state, user_id, [int(text)])
+        else:
+            entries = []
+            for line in text.splitlines():
+                parts = line.split(maxsplit=1)
+                if len(parts) != 2 or not parts[0].isdecimal():
+                    raise ValueError('Пришли номер и значение в каждой строке.')
+                entries.append((int(parts[0]), parts[1]))
+            if not entries:
+                raise ValueError('Выбери показатель.')
+            await apply_edits(message, state, user_id, entries)
+    except ValueError as exc:
+        error = '\n\n⚠️ ' + escape(str(exc))
+        if current == DailyEditState.value.state:
+            await edit_question(message, state, user_id, data['queue'], error)
+        else:
+            await edit_menu(message, state, user_id, error)
 
-    )
+
+@router.callback_query(F.data.startswith('ed:'))
+async def edit_day_button(callback: CallbackQuery, state: FSMContext, user_id: int):
+    data = await state.get_data()
+    parts = callback.data.split(':')
+    current = await state.get_state()
+    if len(parts) < 3 or parts[1] != data.get('edit_token') or not current or not current.startswith('DailyEditState:'):
+        await callback.answer('Открой /edit_day заново.')
+        return
+    await callback.answer()
+    action, message = parts[2], callback.message
+    if action == 'done':
+        await finish_day_edit(message, state, user_id)
+    elif current == DailyEditState.date.state and action in ('today', 'yesterday'):
+        date = datetime.fromisoformat(user_today(user_id)) - timedelta(days=int(action == 'yesterday'))
+        await open_day(message, state, user_id, date.strftime('%d.%m.%Y'))
+    elif current == DailyEditState.field.state:
+        if action == 'pick' and len(parts) == 4 and parts[3].isdecimal() and 1 <= int(parts[3]) <= len(data['fields']):
+            await edit_question(message, state, user_id, [int(parts[3])])
+        elif action == 'fill':
+            values = day_answers(user_id, data['selected_date'])
+            queue = [i for i, (period, q) in enumerate(data['fields'], 1) if q['id'] not in values[period]]
+            await edit_question(message, state, user_id, queue)
+        elif action in ('next', 'prev'):
+            page = data['page'] + (10 if action == 'next' else -10)
+            if 0 <= page < len(data['fields']):
+                await state.update_data(page=page)
+                await edit_menu(message, state, user_id)
+    elif current == DailyEditState.value.state:
+        if action == 'back':
+            await edit_menu(message, state, user_id)
+        elif action == 'pass':
+            await edit_question(message, state, user_id, data['queue'][1:])
+        elif action == 'set' and len(parts) == 4:
+            try:
+                await apply_edits(message, state, user_id, [(data['queue'][0], None if parts[3] == 'skip' else parts[3])])
+            except ValueError as exc:
+                await edit_question(message, state, user_id, data['queue'], '\n\n⚠️ ' + escape(str(exc)))
+
+
+@router.message(Command('restore'))
+async def restore_preview(message: Message, state: FSMContext, user_id: int):
+    if await state.get_state():
+        await message.answer('Сначала закончи текущий ввод.')
+        return
+    if not export_enabled(user_id):
+        await message.answer('Восстановление доступно только владельцу с настроенной выгрузкой в Google Таблицы.')
+        return
+    text = message.text.partition('\n')[2]
+    try:
+        fingerprint, preview = recovery.restore(user_id, text)
+    except (ValueError, KeyError) as error:
+        await message.answer(f'Данные не изменены. {error}')
+        return
+    token = uuid4().hex[:12]
+    await state.update_data(restore_token=token, restore_text=text, restore_fingerprint=fingerprint)
+    await message.answer(preview, reply_markup=controls([
+        [('Восстановить', f'restore:{token}:yes'), ('Отмена', f'restore:{token}:no')]]))
+
+
+@router.callback_query(F.data.startswith('restore:'))
+async def restore_confirm(callback: CallbackQuery, state: FSMContext, user_id: int):
+    data = await state.get_data()
+    parts = callback.data.split(':')
+    if (len(parts) != 3 or parts[1] != data.get('restore_token') or await state.get_state()
+            or not export_enabled(user_id)):
+        await callback.answer('Подтверждение недоступно.')
+        return
+    await callback.answer()
+    await state.clear()
+    if parts[2] != 'yes':
+        await callback.message.edit_text('Восстановление отменено.')
+        return
+    try:
+        days, wid = await asyncio.to_thread(recovery.restore, user_id, data['restore_text'],
+                                            confirm=data['restore_fingerprint'])
+    except ValueError as error:
+        await callback.message.edit_text(f'Данные не изменены. {error}')
+        return
+    except Exception as error:
+        logging.warning('Recovery failed before export: %s', type(error).__name__)
+        await callback.message.edit_text('Ошибка сохранения. Проверь базу и резервную копию.')
+        return
+    try:
+        await asyncio.to_thread(sync_restored, user_id, days, wid)
+    except Exception as error:
+        logging.warning('Recovery export failed: %s', type(error).__name__)
+        result = ('SQLite сохранена. Не удалось подтвердить все записи в Google Таблицах. '
+                  'Повтори исходную команду для сверки без дублирования подходов.')
+    else:
+        result = f'✅ Дней проверено {len(days)}. Тренировка и показатели сверены с Google Таблицами.'
+    await callback.message.edit_text(result)

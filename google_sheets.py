@@ -4,6 +4,7 @@ import os
 import json
 import base64
 import logging
+from math import isclose
 from collections import defaultdict, deque
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -209,7 +210,7 @@ def sync_daily_metrics(user_id, date):
         return _sync_daily_metrics(user_id, date)
 
 
-def _sync_daily_metrics(user_id, date):
+def _sync_daily_metrics(user_id, date, *, verify=False):
     from database import metrics
     from gspread.utils import rowcol_to_a1
     legacy = get_daily_metrics(user_id, date)
@@ -234,6 +235,8 @@ def _sync_daily_metrics(user_id, date):
     for i in (2,5,8,9,10):
         row[i] = _daily_number(row[i])
     matches = [i for i,r in enumerate(raw[1:],2) if r and _daily_date(r[0]) == row[0]]
+    if verify and (len(matches) > 1 or (matches and not _same_row(raw[matches[0]-1], row, allow_blanks=True))):
+        raise ValueError('Несовпадение показателей в Google Таблицах.')
     target = matches[0] if matches else max(2,len(raw)+1)
     if target > sheet.row_count:
         sheet.add_rows(target-sheet.row_count)
@@ -266,6 +269,10 @@ def _sync_daily_metrics(user_id, date):
     # Один пакет данных вместо отдельного сетевого запроса для каждого показателя.
     sheet.batch_update(updates,value_input_option='RAW')
     sheet.batch_format(formats)
+    if verify:
+        saved = sheet.get_all_values(value_render_option='UNFORMATTED_VALUE')
+        if len(saved) < target or not _same_row(saved[target-1], row):
+            raise ValueError('Проверка строки дня в Google Таблицах не пройдена.')
     return True
 
 
@@ -276,7 +283,7 @@ def sync_workout(user_id, workout_id):
         return _sync_workout(user_id, workout_id)
 
 
-def _sync_workout(user_id, workout_id):
+def _sync_workout(user_id, workout_id, *, verify=False):
     if not export_enabled(user_id):
         return False
 
@@ -338,6 +345,17 @@ def _sync_workout(user_id, workout_id):
     ]
 
     workouts_sheet = get_sheet(user_id, "Workouts")
+    sets_sheet = get_sheet(user_id, "Sets")
+    all_values = workouts_sheet.get_all_values(value_render_option="UNFORMATTED_VALUE")
+    existing_sets = sets_sheet.get_all_values(value_render_option="UNFORMATTED_VALUE")
+    if verify:
+        recorded = [r for r in all_values[1:] if r and _sheet_id(r[0]) == workout_id]
+        if len(recorded) > 1 or (recorded and not _same_row(recorded[0], workout_row[:5])):
+            raise ValueError('Проверь существующую тренировку в Google Таблицах.')
+        own = [r for r in existing_sets[1:] if r and _sheet_id(r[0]) == workout_id]
+        ids = {_sheet_id(r[5]) for r in own if len(r) > 5}
+        if len(ids) != len(own) or not ids.issubset({s[0] for s in sets}):
+            raise ValueError('Проверь идентификаторы подходов в Google Таблицах.')
 
     # Форматирование числовых полей и дат
     workouts_sheet.batch_format([
@@ -388,8 +406,6 @@ def _sync_workout(user_id, workout_id):
         }
     ])
 
-    all_values = workouts_sheet.get_all_values(value_render_option="UNFORMATTED_VALUE")
-
     target_row = None
 
     for row_number, sheet_row in enumerate(
@@ -416,8 +432,6 @@ def _sync_workout(user_id, workout_id):
     # ==========================================
     # SETS
     # ==========================================
-
-    sets_sheet = get_sheet(user_id, "Sets")
 
     # Форматирование числовых полей и дат
     sets_sheet.batch_format([
@@ -477,7 +491,6 @@ def _sync_workout(user_id, workout_id):
         }
     ])
 
-    existing_sets = sets_sheet.get_all_values(value_render_option="UNFORMATTED_VALUE")
     existing_by_id = {}
     legacy_rows = defaultdict(deque)
     for row_number, row in enumerate(existing_sets[1:], start=2):
@@ -493,6 +506,7 @@ def _sync_workout(user_id, workout_id):
 
     rows_to_update = []
     rows_to_add = []
+    expected = []
 
     for set_row in sets:
         (
@@ -523,6 +537,8 @@ def _sync_workout(user_id, workout_id):
             float(volume)
         ]
 
+        if verify:
+            expected.append(row)
         target_row = existing_by_id.get(_set_id)
         if target_row is None:
             legacy_key = (str(exercise_id or canonical_exercise_name).strip(), int(set_number))
@@ -543,12 +559,45 @@ def _sync_workout(user_id, workout_id):
             value_input_option="RAW"
         )
 
+    if verify:
+        for sheet, wanted in ((workouts_sheet, [workout_row]), (sets_sheet, expected)):
+            actual = [r for r in sheet.get_all_values(value_render_option="UNFORMATTED_VALUE")[1:]
+                      if r and _sheet_id(r[0]) == workout_id]
+            if sheet is sets_sheet:
+                actual.sort(key=lambda r: (_sheet_id(r[5]) or 0) if len(r) > 5 else 0)
+            if len(actual) != len(wanted) or any(not _same_row(r, w) for r, w in zip(actual, wanted)):
+                raise ValueError('Не удалось сверить тренировку в Google Таблицах.')
+
     print(
         f"Sets synced for workout {workout_id}: "
         f"{len(rows_to_add)} new sets"
     )
 
     return True
+
+
+def _same_row(actual, expected, *, allow_blanks=False):
+    for i, wanted in enumerate(expected):
+        value = actual[i] if i < len(actual) else ''
+        if allow_blanks and (value in (None, '') or i == 7):
+            continue  # Флаг тренировки рассчитывается заново.
+        if isinstance(wanted, (float, int)) and isinstance(value, (float, int)):
+            if not isclose(wanted, value, rel_tol=1e-12, abs_tol=1e-10):
+                return False
+        elif value != wanted:
+            return False
+    return True
+
+
+def sync_restored(user_id, days, workout_id):
+    if not export_enabled(user_id):
+        raise PermissionError('Экспорт владельца не настроен.')
+    with _workout_sync_lock, _daily_sync_lock:
+        if not _sync_workout(user_id, workout_id, verify=True):
+            raise ValueError('Не удалось выгрузить тренировку.')
+        for day in days:
+            if not _sync_daily_metrics(user_id, day, verify=True):
+                raise ValueError('Не удалось выгрузить показатели.')
 
 
 def export_enabled(user_id):

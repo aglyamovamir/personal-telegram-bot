@@ -375,18 +375,42 @@ def backup_history_workout(user_id, workout_id, expected_fingerprint):
         history = _history_workout(c, user_id, workout_id)
         if history_fingerprint(history) != expected_fingerprint:
             raise WorkoutAccessError('Тренировка изменилась. Подтвердите удаление заново.')
-        path = Path(DB_PATH).resolve()
-        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')
-        backup_path = path.with_name(f'{path.name}.before-delete-{workout_id}-{stamp}.backup')
-        # BEGIN IMMEDIATE исключает других писателей. Для backup нужно отдельное
-        # читающее соединение: backup пишущего ждал бы свою транзакцию.
-        with _connection() as source:
-            backup = sqlite3.connect(backup_path)
-            try:
-                source.backup(backup)
-            finally:
-                backup.close()
+        backup_path = backup_locked(f'delete-{workout_id}')
     return history, backup_path
+
+
+def backup_locked(operation):
+    """Вызывать под BEGIN IMMEDIATE, пока проверенные данные защищены от записи."""
+    path = Path(DB_PATH).resolve()
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')
+    backup_path = path.with_name(f'{path.name}.before-{operation}-{stamp}.backup')
+    # BEGIN IMMEDIATE исключает других писателей. Для backup нужно отдельное
+    # читающее соединение: backup пишущего ждал бы свою транзакцию.
+    with _connection() as source:
+        backup = sqlite3.connect(backup_path)
+        try:
+            source.backup(backup)
+        finally:
+            backup.close()
+    return backup_path
+
+
+def ensure_owner_schedule(morning, evening):
+    """Первичная настройка только владельца при явном запуске релиза."""
+    for clock in (morning, evening):
+        datetime.strptime(clock, '%H:%M')
+    with _connection(True) as c:
+        user_id, zone = c.execute("""SELECT u.id,u.timezone FROM users u JOIN schema_migrations m
+            ON u.telegram_user_id=m.owner_telegram_id WHERE m.version=1""").fetchone()
+        if c.execute('SELECT 1 FROM user_settings WHERE user_id=?', (user_id,)).fetchone():
+            return False
+        if zone != 'Europe/Moscow':
+            print('Расписание не создано. Проверьте часовой пояс владельца.', flush=True)
+            return False
+        backup_locked('reminders')
+        c.execute('INSERT INTO user_settings(user_id,morning_time,evening_time) VALUES (?,?,?)',
+                  (user_id, morning, evening))
+        return True
 
 
 def delete_history_workout(user_id, workout_id, expected_fingerprint):
